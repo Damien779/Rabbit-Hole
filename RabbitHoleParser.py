@@ -1,11 +1,8 @@
 """Parse fetched HTML into a page title, summary, and normalized links."""
 
-from urllib.parse import urljoin
-
 from bs4 import BeautifulSoup
-
 from RabbitHoleFetcher import fetch_page
-
+from urllib.parse import urljoin, urldefrag
 
 def parse_page(html, base_url):
     """Extract a page title, meta-description summary, and absolute link URLs.
@@ -38,7 +35,17 @@ def parse_page(html, base_url):
     for tag in soup.find_all("a", href=True):
         # Resolve relative paths against the page URL rather than assuming a domain.
         full_url = urljoin(base_url, tag.get("href"))
-        links.append(full_url)
+
+        # Strip the #fragment so the same page isn't counted twice.
+        full_url = urldefrag(full_url).url
+
+        # Skip anything that isn't a web link (mailto:, javascript:, etc.).
+        if not full_url.startswith("http"):
+            continue
+
+        # Only keep links we haven't already collected.
+        if full_url not in links:
+            links.append(full_url)
 
     return title, summary, links
 
