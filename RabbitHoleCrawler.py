@@ -34,7 +34,7 @@ def crawl(topic, max_depth=1, max_pages=30):
         if "text/html" not in content_type:
             continue
 
-        title, summary, links = parse_page(response.text, url)    # (4)
+        title, summary, links = parse_page(response.content, url)    # (4)
         results.append({
             "title": title,
             "url": url,

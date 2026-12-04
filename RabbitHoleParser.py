@@ -19,14 +19,13 @@ def parse_page(html, base_url):
 
     # Use the document title when available; otherwise provide a clear fallback.
     if soup.title is not None:
-        title = soup.title.string
+        title = soup.title.get_text().strip()                           # (2) (3)
     else:
         title = "No title"
 
-    # Search for the conventional meta description used by many pages as a summary.
     meta = soup.find("meta", attrs={"name": "description"})
-    if meta is not None:
-        summary = meta.get("content")
+    if meta is not None and meta.get("content"):                     
+        summary = meta.get("content").strip()                        # (4)
     else:
         summary = "No summary"
 
@@ -54,6 +53,6 @@ if __name__ == "__main__":
     # Demonstrate fetching the site and parsing its HTML with a known base URL.
     response = fetch_page("https://www.python.org")
     if response is not None:
-        title, summary, links = parse_page(response.text, "https://www.python.org")
+        title, summary, links = parse_page(response.content, "https://www.python.org")
         print("Links found:", len(links))
         print(links[:5])  # Limit sample output to the first five discovered links.
