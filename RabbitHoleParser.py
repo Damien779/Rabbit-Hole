@@ -1,31 +1,39 @@
 """Parse fetched HTML into a page title, summary, and normalized links."""
 
-from bs4 import BeautifulSoup
-from RabbitHoleFetcher import fetch_page
 from urllib.parse import urljoin, urldefrag
+
+from bs4 import BeautifulSoup
+
+from RabbitHoleFetcher import fetch_page
+
+# Links ending in these aren't resources (robots.txt, sitemaps, stylesheets, scripts).
+SKIP_ENDINGS = ("robots.txt", ".xml", ".css", ".js")
+
 
 def parse_page(html, base_url):
     """Extract a page title, meta-description summary, and absolute link URLs.
 
     Args:
-        html: Raw HTML returned for the page.
+        html: The page body (raw bytes, so BeautifulSoup can detect the charset).
         base_url: URL used to resolve relative links in the document.
 
     Returns:
-        A tuple containing the page title, summary, and list of resolved links.
+        A tuple containing the page title, summary, and list of cleaned links.
     """
     # Parse the response body into a searchable HTML document.
     soup = BeautifulSoup(html, "html.parser")
 
-    # Use the document title when available; otherwise provide a clear fallback.
+    # Use the document title when available; get_text() never returns None,
+    # and strip() removes the line breaks and indentation some pages add.
     if soup.title is not None:
-        title = soup.title.get_text().strip()                           # (2) (3)
+        title = soup.title.get_text().strip()
     else:
         title = "No title"
 
+    # Use the meta description as the summary, if the page has one with content.
     meta = soup.find("meta", attrs={"name": "description"})
-    if meta is not None and meta.get("content"):                     
-        summary = meta.get("content").strip()                        # (4)
+    if meta is not None and meta.get("content"):
+        summary = meta.get("content").strip()
     else:
         summary = "No summary"
 
@@ -40,6 +48,10 @@ def parse_page(html, base_url):
 
         # Skip anything that isn't a web link (mailto:, javascript:, etc.).
         if not full_url.startswith("http"):
+            continue
+
+        # Skip files that aren't resources.
+        if full_url.endswith(SKIP_ENDINGS):
             continue
 
         # Only keep links we haven't already collected.

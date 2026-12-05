@@ -8,33 +8,59 @@ from RabbitHoleParser import parse_page
 
 
 def crawl(topic, max_depth=1, max_pages=30):
-    """Return a list of dictionaries describing the pages found for a topic."""
-    # Seed the queue with search results; each item is a (url, depth) tuple.
+    """Search for a topic and crawl the results breadth-first.
+
+    Args:
+        topic: The search terms entered by the user.
+        max_depth: How many levels of links to follow past the search results.
+        max_pages: The most pages to collect before stopping.
+
+    Returns:
+        A list of dictionaries with "title", "url", "summary", "links" and "depth" keys.
+    """
+    # Seed the queue with (url, depth) tuples, and remember each search result's
+    # title and snippet in case the site blocks the crawler.
     queue = []
-    for url in search_topic(topic):
+    seed_info = {}
+    for result in search_topic(topic):
+        url = result["href"]
         queue.append((url, 0))
+        seed_info[url] = result
 
     visited = set()
     results = []
 
     while queue and len(results) < max_pages:
-        url, depth = queue.pop(0)                               # (1)
+        # Take the oldest item first so every depth-0 page is visited before depth 1 (BFS).
+        url, depth = queue.pop(0)
 
         # Skip pages we've already been to.
-        if url in visited:                                       # (2)
+        if url in visited:
             continue
         visited.add(url)
 
         response = fetch_page(url)
-        if response is None:                                       # (3)
+        if response is None:
+            # Blocked or broken: fall back to what the search engine told us.
+            if url in seed_info:
+                info = seed_info[url]
+                results.append({
+                    "title": info["title"],
+                    "url": url,
+                    "summary": info["body"],
+                    "links": [],
+                    "depth": depth,
+                })
+                print(f"[{len(results)}] depth {depth}: {info['title']} (from search)")
             continue
 
-        # Only parse HTML for now; PDFs and videos come in Step 5b.
+        # Only parse HTML for now; PDFs and videos come in Step 5b-3.
         content_type = response.headers.get("Content-Type", "")
         if "text/html" not in content_type:
             continue
 
-        title, summary, links = parse_page(response.content, url)    # (4)
+        # Pass raw bytes so BeautifulSoup decodes the page with its own charset.
+        title, summary, links = parse_page(response.content, url)
         results.append({
             "title": title,
             "url": url,
@@ -45,9 +71,9 @@ def crawl(topic, max_depth=1, max_pages=30):
         print(f"[{len(results)}] depth {depth}: {title}")
 
         # Queue this page's links, but only if we haven't hit the depth limit.
-        if depth < max_depth:                                           # (5)
+        if depth < max_depth:
             for link in links:
-                queue.append((link, depth + 1))                 # (6)
+                queue.append((link, depth + 1))
 
         time.sleep(1)   # be polite: wait 1 second between requests
 
@@ -55,5 +81,6 @@ def crawl(topic, max_depth=1, max_pages=30):
 
 
 if __name__ == "__main__":
+    # Demonstrate a small crawl.
     pages = crawl("python web scraping", max_pages=10)
-    print("Pages collected:", len(pages))                         # (7)
+    print("Pages collected:", len(pages))
