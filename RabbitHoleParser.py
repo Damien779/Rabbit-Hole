@@ -35,15 +35,49 @@ def find_summary(soup):
     return "No summary"
 
 
+def language_code(value):
+    """Turn a language tag like "en-US", "pt_BR" or "zh-Hans" into "en", "pt" or "zh".
+
+    Returns "" if the value is empty or doesn't look like a language tag.
+    """
+    if not value:
+        return ""
+    code = value.strip().lower().replace("_", "-").split(",")[0].split("-")[0]
+    return code if code.isalpha() and len(code) in (2, 3) else ""
+
+
+def page_language(soup):
+    """Return the page's two-letter language code, or "" if the page doesn't say.
+
+    Checks <html lang="...">, then <meta http-equiv="content-language">, then
+    the Open Graph locale (og:locale, like "es_ES").
+    """
+    candidates = []
+    if soup.html is not None:
+        candidates.append(soup.html.get("lang") or soup.html.get("xml:lang"))
+    for meta in soup.find_all("meta"):
+        if (meta.get("http-equiv") or "").lower() == "content-language":
+            candidates.append(meta.get("content"))
+        if meta.get("property") == "og:locale":
+            candidates.append(meta.get("content"))
+
+    for value in candidates:
+        code = language_code(value)
+        if code:
+            return code
+    return ""
+
+
 def parse_page(html, base_url):
-    """Extract a page title, summary, and absolute link URLs.
+    """Extract a page title, summary, absolute link URLs, and language.
 
     Args:
         html: The page body (raw bytes, so BeautifulSoup can detect the charset).
         base_url: URL used to resolve relative links in the document.
 
     Returns:
-        A tuple containing the page title, summary, and list of cleaned links.
+        A tuple containing the page title, summary, list of cleaned links, and
+        language code ("" if the page doesn't say).
     """
     # Parse the response body into a searchable HTML document.
     soup = BeautifulSoup(html, "html.parser")
@@ -78,15 +112,16 @@ def parse_page(html, base_url):
         if full_url not in links:
             links.append(full_url)
 
-    return title, summary, links
+    return title, summary, links, page_language(soup)
 
 
 if __name__ == "__main__":
     # Demonstrate fetching the site and parsing its HTML with a known base URL.
     response = fetch_page("https://www.python.org")
     if response is not None:
-        title, summary, links = parse_page(response.content, "https://www.python.org")
+        title, summary, links, language = parse_page(response.content, "https://www.python.org")
         print("Title:", title)
+        print("Language:", language)
         print("Summary:", summary)
         print("Links found:", len(links))
         print(links[:5])  # Limit sample output to the first five discovered links.

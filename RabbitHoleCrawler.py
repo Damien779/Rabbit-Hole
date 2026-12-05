@@ -7,19 +7,26 @@ import requests
 
 from RabbitHoleSearch import search_topic
 from RabbitHoleFetcher import fetch_page
-from RabbitHoleParser import parse_page
+from RabbitHoleParser import language_code, parse_page
 
 # Seconds to wait between requests, so no site gets hammered.
 DELAY = 1
 
+# Stop after trying this many pages per result wanted (max_pages), so a crawl
+# where most pages get skipped (wrong language, blocked) can't run forever.
+ATTEMPTS_PER_RESULT = 4
+
 # Sites whose pages are videos even though they're served as HTML.
 VIDEO_SITES = ("youtube.com", "youtu.be", "vimeo.com", "dailymotion.com")
 
+# Encyclopedia sites the "Skip Wikipedia & Grokipedia" option leaves out.
+ENCYCLOPEDIA_SITES = ("wikipedia.org", "wikimedia.org", "wikiwand.com", "grokipedia.com")
 
-def is_video_site(url):
-    """Return True if the URL is on a video site (including subdomains like www.)."""
+
+def on_site(url, sites):
+    """Return True if the URL is on one of the sites (including subdomains like en.)."""
     host = urlsplit(url).netloc.lower()
-    return any(host == site or host.endswith("." + site) for site in VIDEO_SITES)
+    return any(host == site or host.endswith("." + site) for site in sites)
 
 
 def resource_type(url, content_type=""):
@@ -32,7 +39,7 @@ def resource_type(url, content_type=""):
     path = urlsplit(url).path.lower()
     if "application/pdf" in content_type or path.endswith(".pdf"):
         return "PDF"
-    if content_type.startswith("video/") or is_video_site(url):
+    if content_type.startswith("video/") or on_site(url, VIDEO_SITES):
         return "Video"
     if "html" in content_type or not content_type:
         return "Page"
@@ -56,23 +63,29 @@ def size_text(response):
 def print_result(result):
     """Default on_result callback: print one line per result."""
     note = " (from search)" if result["source"] == "search" else ""
-    print(f"depth {result['depth']} [{result['type']}] {result['title']}{note}")
+    language = result["language"] or "?"
+    print(f"depth {result['depth']} [{result['type']}] [{language}] {result['title']}{note}")
 
 
-def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop_event=None):
+def crawl(topic, max_depth=1, max_pages=30, language=None, skip_sites=ENCYCLOPEDIA_SITES,
+          on_result=None, on_status=None, stop_event=None):
     """Search for a topic and crawl the results breadth-first.
 
     Args:
         topic: The search terms entered by the user.
         max_depth: How many levels of links to follow past the search results.
         max_pages: The most resources to collect before stopping.
+        language: A two-letter code like "es" to keep only pages in that language,
+            or None for any language. Pages that don't state a language are kept.
+        skip_sites: Sites to leave out entirely (search results and links).
         on_result: Called with each result dictionary as soon as it's found.
         on_status: Called with short progress messages ("Searching...", "Done.").
         stop_event: A threading.Event; when it's set, the crawl stops early.
 
     Returns:
         A list of dictionaries with "title", "url", "summary", "links", "depth",
-        "type" ("Page", "PDF" or "Video") and "source" ("page" or "search") keys.
+        "type" ("Page", "PDF" or "Video"), "language" (code or "") and
+        "source" ("page" or "search") keys.
     """
     if on_result is None:
         on_result = print_result
@@ -80,6 +93,7 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
         on_status = print
 
     results = []
+    skipped_language = 0
 
     def add(result):
         results.append(result)
@@ -100,8 +114,10 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
     on_status(f"Searching for '{topic}'...")
     queue = []
     seed_info = {}
-    for result in search_topic(topic):
+    for result in search_topic(topic, language=language):
         url = result["href"]
+        if on_site(url, skip_sites):
+            continue
         queue.append((url, 0))
         seed_info[url] = result
 
@@ -111,8 +127,9 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
     on_status(f"Search found {len(seed_info)} results. Crawling...")
 
     visited = set()
+    max_attempts = max_pages * ATTEMPTS_PER_RESULT
 
-    while queue and len(results) < max_pages and not stopped():
+    while queue and len(results) < max_pages and len(visited) < max_attempts and not stopped():
         # Take the oldest item first so every depth-0 page is visited before depth 1 (BFS).
         url, depth = queue.pop(0)
 
@@ -133,12 +150,14 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
                     "links": [],
                     "depth": depth,
                     "type": resource_type(url) or "Page",
+                    "language": "",
                     "source": "search",
                 })
             pause()
             continue
 
         content_type = response.headers.get("Content-Type", "").lower()
+        header_language = language_code(response.headers.get("Content-Language", ""))
         kind = resource_type(url, content_type)
         if kind is None:
             response.close()
@@ -147,6 +166,11 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
 
         if kind != "Page" and "html" not in content_type:
             # A file (PDF or video): record it without downloading the whole thing.
+            if language and header_language and header_language != language:
+                skipped_language += 1
+                response.close()
+                pause()
+                continue
             # Seeds get their search title and snippet; other files use their file name.
             title = file_name(url)
             summary = f"{kind} file{size_text(response)}"
@@ -160,6 +184,7 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
                 "links": [],
                 "depth": depth,
                 "type": kind,
+                "language": header_language,
                 "source": "page",
             })
             response.close()
@@ -176,7 +201,16 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
 
         # Pass raw bytes so BeautifulSoup decodes the page with its own charset.
         # response.url is the final address after any redirects.
-        title, summary, links = parse_page(body, response.url)
+        title, summary, links, page_lang = parse_page(body, response.url)
+        page_lang = page_lang or header_language
+
+        # Wrong language: skip the page and don't follow its links (they'd mostly
+        # lead to more pages in that language).
+        if language and page_lang and page_lang != language:
+            skipped_language += 1
+            pause()
+            continue
+
         add({
             "title": title,
             "url": url,
@@ -184,6 +218,7 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
             "links": links,
             "depth": depth,
             "type": kind,
+            "language": page_lang,
             "source": "page",
         })
 
@@ -191,15 +226,18 @@ def crawl(topic, max_depth=1, max_pages=30, on_result=None, on_status=None, stop
         # are mostly other videos) and only if we haven't hit the depth limit.
         if kind == "Page" and depth < max_depth:
             for link in links:
-                if link not in visited:
+                if link not in visited and not on_site(link, skip_sites):
                     queue.append((link, depth + 1))
 
         pause()
 
+    message = f"Collected {len(results)} resources."
+    if skipped_language:
+        message += f" Skipped {skipped_language} pages in other languages."
     if stopped():
-        on_status(f"Stopped. Collected {len(results)} resources.")
+        on_status("Stopped. " + message)
     else:
-        on_status(f"Done. Collected {len(results)} resources.")
+        on_status("Done. " + message)
     return results
 
 

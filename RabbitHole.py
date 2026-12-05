@@ -17,10 +17,17 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlsplit
 
-from RabbitHoleCrawler import crawl
+from RabbitHoleCrawler import ENCYCLOPEDIA_SITES, crawl
 
 APP_NAME = "Rabbit Hole"
 TYPE_FILTERS = ("All", "Page", "PDF", "Video")
+
+# Language picker: name shown in the menu -> two-letter code (None = any language).
+LANGUAGES = {
+    "Any": None, "English": "en", "Spanish": "es", "French": "fr", "German": "de",
+    "Italian": "it", "Portuguese": "pt", "Dutch": "nl", "Polish": "pl",
+    "Russian": "ru", "Japanese": "ja", "Korean": "ko", "Chinese": "zh",
+}
 POLL_MS = 100           # how often the window checks for news from the crawl thread
 ICON_FILE = "rabbit_hole.ico"
 
@@ -52,6 +59,20 @@ HELP_SECTIONS = [
      "Max results is when to stop: the crawl ends once this many resources are collected. "
      "Rabbit Hole waits 1 second between pages so it doesn't overload any website, so "
      "30 results takes about half a minute."),
+    ("Language",
+     "Pick a language before you search to get resources in that language. Rabbit Hole "
+     "asks the search engines for results from that language's region, then checks each "
+     "page's language and skips pages in other languages (and the links on them). The "
+     "status bar says how many were skipped when the crawl ends.\n\n"
+     "The Lang column shows each page's language code (EN, ES, FR...). \"?\" means the "
+     "page doesn't say what language it's in; those pages are kept, so give them a quick "
+     "look. Typing your topic in that language helps a lot: \"tutorial de python\" finds "
+     "more Spanish pages than \"python tutorial\"."),
+    ("Skip Wikipedia & Grokipedia",
+     "On by default. Leaves Wikipedia and Grokipedia pages out of the search results and "
+     "out of the links Rabbit Hole follows, so the results are tutorials, documentation "
+     "and articles instead of encyclopedia entries. Untick it before searching if you "
+     "want them."),
     ("Stop",
      "Press Stop to end a crawl early. Everything found so far stays in the table."),
     ("Resource types and the Show filter",
@@ -147,6 +168,13 @@ def apply_theme(root):
                     bordercolor=BG_COLOR, arrowcolor=TEXT_COLOR)
     style.map("Vertical.TScrollbar", background=[("active", ACCENT_COLOR)])
 
+    style.configure("TCheckbutton", background=BG_COLOR, foreground=TEXT_COLOR,
+                    indicatorbackground=PANEL_COLOR, indicatorforeground="white",
+                    indicatorcolor=PANEL_COLOR, focuscolor=BG_COLOR)
+    style.map("TCheckbutton",
+              background=[("active", BG_COLOR)],
+              indicatorcolor=[("selected", ACCENT_COLOR), ("pressed", ACCENT_PRESSED)])
+
     style.configure("Sash", sashthickness=6, gripcount=0, background=BORDER_COLOR)
     style.configure("Title.TLabel", font=("Segoe UI", 12, "bold"), foreground=TEXT_COLOR)
     style.configure("Link.TLabel", foreground=LINK_COLOR)
@@ -165,6 +193,7 @@ class RabbitHoleApp:
         self.stop_event = threading.Event()
         self.worker = None
         self.help_window = None           # the Instructions window, while it's open
+        self.last_status = ""             # the crawl's most recent status message
 
         root.title(APP_NAME)
         root.geometry("1050x700")
@@ -217,6 +246,11 @@ class RabbitHoleApp:
         ttk.Spinbox(bar, from_=10, to=100, increment=10, textvariable=self.pages_var,
                     width=4, state="readonly").pack(side="left", padx=(4, 12))
 
+        ttk.Label(bar, text="Language:").pack(side="left")
+        self.language_var = tk.StringVar(value="Any")
+        ttk.Combobox(bar, textvariable=self.language_var, values=list(LANGUAGES),
+                     state="readonly", width=11).pack(side="left", padx=(4, 12))
+
         self.search_button = ttk.Button(bar, text="Search", command=self.start_crawl)
         self.search_button.pack(side="left")
         self.stop_button = ttk.Button(bar, text="Stop", command=self.stop_crawl)
@@ -235,7 +269,12 @@ class RabbitHoleApp:
         type_box.bind("<<ComboboxSelected>>", lambda event: self.refresh_table())
 
         self.count_var = tk.StringVar()
-        ttk.Label(bar, textvariable=self.count_var).pack(side="left")
+        ttk.Label(bar, textvariable=self.count_var).pack(side="left", padx=(0, 16))
+
+        # Applies to the next search: leaves these sites out of results and links.
+        self.skip_wiki_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bar, text="Skip Wikipedia & Grokipedia",
+                        variable=self.skip_wiki_var).pack(side="left")
 
         self.export_button = ttk.Button(bar, text="Export...", command=self.export)
         self.export_button.pack(side="right")
@@ -246,12 +285,13 @@ class RabbitHoleApp:
         frame = ttk.Frame(self.paned)
         self.paned.add(frame, weight=3)
 
-        columns = ("type", "title", "site", "depth")
+        columns = ("type", "lang", "title", "site", "depth")
         self.table = ttk.Treeview(frame, columns=columns, show="headings", selectmode="browse")
         for name, heading, width, stretch in (
             ("type", "Type", 70, False),
-            ("title", "Title", 540, True),
-            ("site", "Site", 220, False),
+            ("lang", "Lang", 55, False),
+            ("title", "Title", 500, True),
+            ("site", "Site", 210, False),
             ("depth", "Depth", 60, False),
         ):
             self.table.heading(name, text=heading, anchor="w")
@@ -317,22 +357,27 @@ class RabbitHoleApp:
         self.topic = topic
         self.max_pages = int(self.pages_var.get())
         depth = int(self.depth_var.get())
+        language = LANGUAGES[self.language_var.get()]
+        skip_sites = ENCYCLOPEDIA_SITES if self.skip_wiki_var.get() else ()
 
         self.results.clear()
         self.refresh_table()
         self.stop_event.clear()
         self.set_running(True)
         self.status_var.set(f"Searching for '{topic}'...")
+        self.last_status = ""
 
         # daemon=True: the thread won't keep the program alive after the window closes.
-        self.worker = threading.Thread(target=self.run_crawl,
-                                       args=(topic, depth, self.max_pages), daemon=True)
+        self.worker = threading.Thread(
+            target=self.run_crawl,
+            args=(topic, depth, self.max_pages, language, skip_sites), daemon=True)
         self.worker.start()
 
-    def run_crawl(self, topic, depth, max_pages):
+    def run_crawl(self, topic, depth, max_pages, language, skip_sites):
         """Runs in the background thread. Never touch widgets here: use the queue."""
         try:
             crawl(topic, max_depth=depth, max_pages=max_pages,
+                  language=language, skip_sites=skip_sites,
                   on_result=lambda result: self.messages.put(("result", result)),
                   on_status=lambda message: self.messages.put(("status", message)),
                   stop_event=self.stop_event)
@@ -350,6 +395,7 @@ class RabbitHoleApp:
                     self.add_result(data)
                 elif kind == "status":
                     self.status_var.set(data)
+                    self.last_status = data   # the crawl's final message is shown when it ends
                 elif kind == "error":
                     messagebox.showerror(APP_NAME, f"The crawl stopped with an error:\n\n{data}",
                                          parent=self.root)
@@ -367,10 +413,12 @@ class RabbitHoleApp:
     def finish_crawl(self):
         self.set_running(False)
         found = len(self.results)
-        if self.stop_event.is_set():
-            self.status_var.set(f"Stopped. {found} resources collected.")
+        # The crawl's own last message says how many were collected and skipped.
+        if self.last_status:
+            self.status_var.set(self.last_status)
         else:
             self.status_var.set(f"Done. {found} resources collected.")
+        if not self.stop_event.is_set():
             if found == 0:
                 messagebox.showwarning(
                     APP_NAME,
@@ -414,8 +462,9 @@ class RabbitHoleApp:
             tags = ("search",)
         site = urlsplit(result["url"]).netloc.removeprefix("www.")
         # The row's id is the result's position in self.results, so we can look it up later.
+        language = result["language"].upper() or "?"   # "?" = the page doesn't say
         self.table.insert("", "end", iid=str(index), tags=tags,
-                          values=(result["type"], title, site, result["depth"]))
+                          values=(result["type"], language, title, site, result["depth"]))
 
     def refresh_table(self):
         """Rebuild the table from self.results, applying the type filter."""
@@ -521,9 +570,9 @@ class RabbitHoleApp:
         # utf-8-sig adds a marker so Excel shows characters like — and ™ correctly.
         with open(path, "w", newline="", encoding="utf-8-sig") as file:
             writer = csv.writer(file)
-            writer.writerow(["Type", "Title", "URL", "Summary", "Depth", "Source"])
+            writer.writerow(["Type", "Language", "Title", "URL", "Summary", "Depth", "Source"])
             for result in rows:
-                writer.writerow([result["type"], result["title"], result["url"],
+                writer.writerow([result["type"], result["language"], result["title"], result["url"],
                                  result["summary"], result["depth"], result["source"]])
 
     def write_markdown(self, path, rows):

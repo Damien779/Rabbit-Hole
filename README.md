@@ -4,8 +4,10 @@ A Python desktop app that finds learning resources on any topic. Type a topic, a
 
 ## Features
 
-- **Topic search:** gets starting points from DuckDuckGo.
+- **Topic search:** gets starting points from web search engines (DuckDuckGo, Brave, Mojeek, Startpage, Yahoo).
 - **Breadth-first crawl:** visits every search result before any of the links found on them, with adjustable **depth** (0–2) and **max results** (10–100).
+- **Language:** pick a language (English, Spanish, French, German and 8 more) to search that language's region and skip pages that say they're in another language. A **Lang** column shows each page's language.
+- **Skip Wikipedia & Grokipedia** (on by default): keeps encyclopedia pages out of the results and the links that get followed. The search also uses real search engines only (DuckDuckGo, Brave, Mojeek, Startpage, Yahoo), not the library's Wikipedia/Grokipedia sources.
 - **Resource types:** web pages, **PDFs** and **videos** (YouTube, Vimeo, Dailymotion or direct video files). PDFs and video files are recorded without being downloaded.
 - **Results table:** filter by type, and double-click a row to open it in your browser.
 - **Details pane:** the title, a clickable URL, the summary and every link found on the page (double-click a link to open it).
@@ -36,9 +38,9 @@ topic ──► search_topic() ──► seed URLs (depth 0)
 |---|---|
 | `RabbitHole.py` | **The app.** tkinter window: search bar, results table, details pane, export |
 | `RabbitHoleCrawler.py` | `crawl(topic, max_depth, max_pages, ...)`: runs the crawl and reports each result |
-| `RabbitHoleSearch.py` | `search_topic(topic)`: gets search results from DuckDuckGo |
+| `RabbitHoleSearch.py` | `search_topic(topic, language)`: gets search results from DuckDuckGo and other engines |
 | `RabbitHoleFetcher.py` | `fetch_page(url)`: checks `robots.txt` and downloads a page; returns the response or `None` |
-| `RabbitHoleParser.py` | `parse_page(html, base_url)`: returns the title, summary and cleaned links |
+| `RabbitHoleParser.py` | `parse_page(html, base_url)`: returns the title, summary, cleaned links and language |
 | `build.ps1` | Builds `dist\Rabbit Hole.exe` with PyInstaller |
 | `rabbit_hole.ico`, `version_info.txt` | The app icon and the .exe's version details |
 
@@ -84,6 +86,8 @@ This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit
 - Search engines sometimes limit automated searches. If a search returns nothing, wait a minute and try again.
 - Some sites refuse crawlers. Those results show up *(from search)* with no links.
 - Depth 2 can take a long time. Use **Max results** to keep crawls small.
+- Language detection uses each page's own `lang` tag. Pages that don't declare a language show **?** and are kept. For best results, type the topic in the language you picked.
+- A crawl stops after trying 4 pages per result wanted, so a search where most pages get skipped can't run forever.
 
 ## Roadmap
 
