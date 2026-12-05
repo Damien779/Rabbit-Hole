@@ -5,6 +5,8 @@ a topic, so one search doesn't fire off five requests at once (search engines
 limit how many requests they accept in a short time). "Load more" gets the next
 page for the tab you're on. Optional API keys (Settings) make results fuller and
 more dependable; they're stored by RabbitHoleSettings.py outside the project.
+"Deep dive" opens a web page or news result and lists the related pages it links
+to (RabbitHoleDeepDive.py), in its own window.
 
 Searches and preview pictures are downloaded in background threads so the window
 stays responsive. tkinter widgets may only be touched from the main thread, so
@@ -25,6 +27,7 @@ from tkinter import filedialog, messagebox, ttk
 import requests
 from PIL import Image, ImageTk
 
+from RabbitHoleDeepDive import deep_dive
 from RabbitHoleSearch import (HEADERS, SEARCHES, SearchError, clean_domain, test_brave_key,
                               test_youtube_key)
 from RabbitHoleSettings import SETTINGS_FILE, load_settings, save_settings
@@ -50,6 +53,8 @@ TIME_LIMITS = {"Any time": None, "Past day": "d", "Past week": "w",
 # "Search in" choices for the Web tab: menu name -> kind of place.
 PLACES = {"Everywhere": None, "Forums and Q&A": "forums", "Wikipedia": "wikipedia",
           "Custom site...": "site"}
+# Tabs whose results are web pages, so Deep dive can follow their links.
+DIVE_TABS = ("Web", "News")
 
 # Each tab's table columns: (key, heading, width, stretches when the window grows).
 # The key is a result field ("title", "source", "date") or a key in result["details"].
@@ -143,6 +148,19 @@ HELP_SECTIONS = [
      "For images, \"Open full-size image\" opens just the picture.\n\n"
      "Click a column heading to sort by it (an arrow shows which one). Click it again to "
      "reverse the order."),
+    ("Deep dive (Web and News tabs)",
+     "Found a good page? Select it and press Deep dive (or right-click it). Rabbit Hole "
+     "opens that page, checks the links on it, and shows the linked pages that match your "
+     "topic in a new window, best matches first. Relevance is how well a page matches your "
+     "topic words: 100% means every word is in its title.\n\n"
+     "It checks up to 40 links and keeps up to 15 pages (at most 4 from any one website), "
+     "skipping sign-in, sharing and legal pages. It waits a moment between visits to the "
+     "same website and obeys each site's robots.txt (the file where sites say what "
+     "automated visitors may open), so a dive takes about half a minute. Press Stop to "
+     "end it early; what it found so far stays.\n\n"
+     "Some sites block automated visitors, so a dive can come back empty. In the Deep dive "
+     "window, click a page to see its summary, double-click it to open it, or press "
+     "Export... to save the list."),
     ("Exporting",
      "Export... saves the results of the tab you're on, in the table's current order:\n"
      "  CSV = opens in Excel or Google Sheets\n"
@@ -355,7 +373,7 @@ class RabbitHoleApp:
         self.topic_entry.pack(side="left", fill="x", expand=True, padx=(4, 12))
         self.topic_entry.bind("<Return>", self.start_search)
 
-        # Row 2: search settings on the left, Load more and Export on the right.
+        # Row 2: search settings on the left, Deep dive, Load more and Export on the right.
         bar = ttk.Frame(self.root, padding=(10, 0, 10, 4))
         bar.pack(fill="x")
         self.export_button = ttk.Button(bar, text="Export...", command=self.export)
@@ -363,6 +381,9 @@ class RabbitHoleApp:
         self.more_button = ttk.Button(bar, text="Load more", command=self.load_more)
         self.more_button.pack(side="right", padx=(0, 6))
         self.more_button.state(["disabled"])
+        self.dive_button = ttk.Button(bar, text="Deep dive", command=self.open_deep_dive)
+        self.dive_button.pack(side="right", padx=(0, 6))
+        self.dive_button.state(["disabled"])
 
         self.language_var = self.add_choice(bar, "Language:", list(LANGUAGES), "Any", 11)
         self.count_var = self.add_choice(bar, "Results:", RESULT_COUNTS, "20", 5)
@@ -410,6 +431,7 @@ class RabbitHoleApp:
             table.pack(side="left", fill="both", expand=True)
             table.bind("<<TreeviewSelect>>", self.show_details)
             table.bind("<Double-1>", self.open_selected)
+            table.bind("<Button-3>", self.on_right_click)   # Button-3 = right mouse button
 
             self.tabs[name] = SearchTab(name, frame, table, message)
             self.show_message(name, "Type a topic and press Search.")
@@ -490,6 +512,7 @@ class RabbitHoleApp:
 
     def on_tab_changed(self, event=None):
         self.clear_details()
+        self.show_details()   # the new tab may still have a result selected
         name = self.current_tab()
         if self.search is not None and self.tabs[name].searched != self.search:
             self.request_search(name)
@@ -706,6 +729,7 @@ class RabbitHoleApp:
         self.set_summary("")
         self.preview_photo = None
         self.preview.configure(image="", text="")
+        self.update_dive_button()
 
     def set_summary(self, text):
         # A disabled Text widget can't be edited, so enable it just long enough to change it.
@@ -734,6 +758,7 @@ class RabbitHoleApp:
 
         self.set_summary(result["summary"] or "No summary.")
         self.show_preview(result["thumbnail"])
+        self.update_dive_button()
 
     # ----- Preview pictures ----------------------------------------------------
 
@@ -804,6 +829,28 @@ class RabbitHoleApp:
         if result is not None:
             self.open_url(result["details"].get("Image", ""))
 
+    # ----- Deep dive -----------------------------------------------------------
+
+    def update_dive_button(self):
+        """Deep dive works on a selected web page or news article."""
+        if self.current_tab() in DIVE_TABS and self.selected_result() is not None:
+            self.dive_button.state(["!disabled"])
+        else:
+            self.dive_button.state(["disabled"])
+
+    def on_right_click(self, event):
+        """Right-clicking a row selects it and starts a deep dive from it."""
+        table = event.widget
+        row = table.identify_row(event.y)   # the row under the mouse ("" if none)
+        if row and self.current_tab() in DIVE_TABS:
+            table.selection_set(row)
+            self.open_deep_dive()
+
+    def open_deep_dive(self):
+        result = self.selected_result()
+        if result is not None and self.current_tab() in DIVE_TABS:
+            DeepDiveWindow(self, result, self.search[0])
+
     # ----- Export --------------------------------------------------------------
 
     def export(self):
@@ -815,28 +862,37 @@ class RabbitHoleApp:
             messagebox.showinfo(APP_NAME, f"There are no {name.lower()} results to export.",
                                 parent=self.root)
             return
+        path = self.save_results(rows, name, self.search[0], self.root)
+        if path:
+            self.status_var.set(f"Exported {len(rows)} {name.lower()} results to {path}")
 
+    def save_results(self, rows, name, topic, parent):
+        """Ask where to save, then write the rows as CSV or Markdown.
+
+        Used by Export... here and in the Deep dive window. Returns the saved
+        file's path, or None if the user cancelled or saving failed.
+        """
         # Windows file names can't contain \ / : * ? " < > |
-        safe_topic = re.sub(r'[\\/:*?"<>|]', "", self.search[0]).strip() or "results"
+        safe_topic = re.sub(r'[\\/:*?"<>|]', "", topic).strip() or "results"
         path = filedialog.asksaveasfilename(
-            parent=self.root,
+            parent=parent,
             title=f"Export {name.lower()} results",
             initialfile=f"Rabbit Hole - {safe_topic} - {name}.csv",
             defaultextension=".csv",
             filetypes=[("CSV spreadsheet", "*.csv"), ("Markdown", "*.md")],
         )
         if not path:
-            return  # the user pressed Cancel
+            return None  # the user pressed Cancel
 
         try:
             if path.lower().endswith(".md"):
-                self.write_markdown(path, name, rows)
+                self.write_markdown(path, name, topic, rows)
             else:
                 self.write_csv(path, rows)
         except OSError as e:
-            messagebox.showerror(APP_NAME, f"Couldn't save the file:\n\n{e}", parent=self.root)
-            return
-        self.status_var.set(f"Exported {len(rows)} {name.lower()} results to {path}")
+            messagebox.showerror(APP_NAME, f"Couldn't save the file:\n\n{e}", parent=parent)
+            return None
+        return path
 
     def write_csv(self, path, rows):
         # One column per detail that any row has (Length, Views, Pages...).
@@ -850,12 +906,16 @@ class RabbitHoleApp:
                                  result["date"], result["summary"]]
                                 + [result["details"].get(key, "") for key in detail_keys])
 
-    def write_markdown(self, path, name, rows):
-        lines = [f"# Rabbit Hole: {self.search[0]} ({name})", ""]
+    def write_markdown(self, path, name, topic, rows):
+        lines = [f"# Rabbit Hole: {topic} ({name})", ""]
         for result in rows:
             # Escape square brackets so titles don't break the [text](url) link syntax.
             title = result["title"].replace("[", "\\[").replace("]", "\\]")
-            facts = "  ·  ".join(fact for fact in (result["source"], result["date"]) if fact)
+            relevance = result["details"].get("Relevance", "")   # deep dive results
+            if relevance:
+                relevance += " relevant"
+            facts = "  ·  ".join(fact for fact in (result["source"], result["date"], relevance)
+                                 if fact)
             lines.append(f"- [{title}](<{result['url']}>)" + (f"  ·  {facts}" if facts else ""))
             if result["summary"]:
                 lines.append(f"  {result['summary']}")
@@ -1019,6 +1079,193 @@ class RabbitHoleApp:
             return
         self.settings_window.destroy()
         self.status_var.set("Settings saved. Press Search to use them.")
+
+
+class DeepDiveWindow:
+    """A window that lists the related pages one result links to.
+
+    Each window runs its own background thread (RabbitHoleDeepDive.deep_dive)
+    and has its own queue, so several dives can run at once and closing one
+    window stops only its dive.
+    """
+
+    COLUMNS = (("Relevance", "Relevance", 90, False), ("title", "Title", 520, True),
+               ("source", "Site", 200, False))
+
+    def __init__(self, app, start, topic):
+        self.app = app
+        self.start = start             # the result the dive starts from
+        self.topic = topic
+        self.results = []              # related pages, in the order they were found
+        self.messages = queue.Queue()  # dive thread -> window
+        self.stop_event = threading.Event()
+        self.finished = False
+
+        window = tk.Toplevel(app.root)
+        self.window = window
+        window.title(f"{APP_NAME} - Deep dive")
+        window.configure(bg=BG_COLOR)
+        window.geometry(f"900x620+{app.root.winfo_rootx() + 50}+{app.root.winfo_rooty() + 50}")
+        window.minsize(620, 420)
+        try:
+            window.iconbitmap(resource_path(ICON_FILE))
+        except tk.TclError:
+            pass
+        window.protocol("WM_DELETE_WINDOW", self.close)
+        window.bind("<Escape>", lambda event: self.close())
+
+        self.build()
+        # daemon=True: the thread won't keep the program alive after the app closes.
+        threading.Thread(target=self.run, daemon=True).start()
+        window.after(POLL_MS, self.poll)
+
+    def build(self):
+        window = self.window
+
+        # Header: which page the dive started from.
+        header = ttk.Frame(window, padding=(14, 12, 14, 4))
+        header.pack(fill="x")
+        ttk.Label(header, text=f"Pages linked from this result that match \"{self.topic}\":",
+                  style="Muted.TLabel").pack(anchor="w")
+        start_title = ttk.Label(header, text=self.start["title"], style="Title.TLabel",
+                                justify="left")
+        start_title.pack(anchor="w", fill="x")
+        start_link = ttk.Label(header, text=self.start["url"], style="Link.TLabel", cursor="hand2")
+        start_link.pack(anchor="w", fill="x")
+        start_link.bind("<Button-1>", lambda event: self.app.open_url(self.start["url"]))
+        header.bind("<Configure>", lambda event: start_title.configure(wraplength=event.width - 10))
+
+        # Bottom: status line and buttons (packed before the middle so they keep their space).
+        buttons = ttk.Frame(window, padding=(14, 6, 14, 12))
+        buttons.pack(side="bottom", fill="x")
+        ttk.Button(buttons, text="Close", command=self.close).pack(side="right")
+        self.export_button = ttk.Button(buttons, text="Export...", command=self.export)
+        self.export_button.pack(side="right", padx=(0, 6))
+        self.stop_button = ttk.Button(buttons, text="Stop", command=self.stop)
+        self.stop_button.pack(side="left")
+        self.status_var = tk.StringVar(value="Starting...")
+        ttk.Label(buttons, textvariable=self.status_var, style="Muted.TLabel").pack(
+            side="left", padx=(12, 0))
+
+        # Middle: the table on top, the selected page's details below.
+        paned = ttk.PanedWindow(window, orient="vertical")
+        paned.pack(fill="both", expand=True, padx=14)
+
+        frame = ttk.Frame(paned)
+        paned.add(frame, weight=3)
+        self.table = ttk.Treeview(frame, columns=[column[0] for column in self.COLUMNS],
+                                  show="headings", selectmode="browse")
+        for key, heading, width, stretch in self.COLUMNS:
+            self.table.heading(key, text=heading, anchor="w")
+            self.table.column(key, width=width, stretch=stretch, anchor="w")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.table.yview)
+        self.table.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.table.pack(side="left", fill="both", expand=True)
+        self.table.bind("<<TreeviewSelect>>", self.show_details)
+        self.table.bind("<Double-1>", self.open_selected)
+
+        details = ttk.Frame(paned, padding=(0, 8, 0, 0))
+        paned.add(details, weight=1)
+        self.detail_link = ttk.Label(details, style="Link.TLabel", cursor="hand2")
+        self.detail_link.pack(anchor="w", fill="x")
+        self.detail_link.bind("<Button-1>", self.open_selected)
+        self.summary_text = tk.Text(details, height=4, wrap="word", relief="flat", font=FONT,
+                                    background=PANEL_COLOR, foreground=TEXT_COLOR,
+                                    padx=8, pady=6, highlightthickness=0)
+        self.summary_text.pack(fill="both", expand=True, pady=(4, 0))
+        self.set_summary("Click a page to see its summary. Double-click to open it.")
+
+    # ----- The dive (background thread) ----------------------------------------
+
+    def run(self):
+        """Runs in a background thread. Never touch widgets here: use the queue."""
+        try:
+            message = deep_dive(
+                self.start["url"], self.topic,
+                on_result=lambda result: self.messages.put(("result", result)),
+                on_status=lambda text: self.messages.put(("status", text)),
+                stop_event=self.stop_event)
+        except Exception as e:
+            message = f"Something went wrong: {e}"
+        self.messages.put(("done", message))
+
+    def poll(self):
+        """Main thread: show what the dive thread sent, every POLL_MS."""
+        if not self.window.winfo_exists():
+            return   # the window was closed: stop checking
+        try:
+            while True:
+                kind, data = self.messages.get_nowait()
+                if kind == "result":
+                    self.add_result(data)
+                elif kind == "status":
+                    self.status_var.set(data)
+                elif kind == "done":
+                    self.finished = True
+                    self.status_var.set(data)
+                    self.stop_button.state(["disabled"])
+        except queue.Empty:
+            pass
+        if not self.finished:
+            self.window.after(POLL_MS, self.poll)
+
+    # ----- The table -----------------------------------------------------------
+
+    def add_result(self, result):
+        """Add a related page, keeping the table sorted best match first."""
+        self.results.append(result)
+        index = str(len(self.results) - 1)   # the row id is the result's position in self.results
+        # Find the first row with a lower relevance and insert before it.
+        position = "end"
+        for row, row_id in enumerate(self.table.get_children()):
+            if self.results[int(row_id)]["relevance"] < result["relevance"]:
+                position = row
+                break
+        self.table.insert("", position, iid=index,
+                          values=[field(result, key) for key, *_rest in self.COLUMNS])
+
+    def selected(self):
+        selection = self.table.selection()
+        return self.results[int(selection[0])] if selection else None
+
+    def set_summary(self, text):
+        self.summary_text.configure(state="normal")
+        self.summary_text.delete("1.0", "end")
+        self.summary_text.insert("1.0", text)
+        self.summary_text.configure(state="disabled")
+
+    def show_details(self, event=None):
+        result = self.selected()
+        if result is not None:
+            self.detail_link.configure(text=result["url"])
+            self.set_summary(result["summary"] or "No summary.")
+
+    def open_selected(self, event=None):
+        result = self.selected()
+        if result is not None:
+            self.app.open_url(result["url"])
+
+    # ----- Buttons -------------------------------------------------------------
+
+    def stop(self):
+        self.stop_event.set()
+        self.stop_button.state(["disabled"])
+        self.status_var.set("Stopping...")
+
+    def export(self):
+        rows = [self.results[int(row_id)] for row_id in self.table.get_children()]
+        if not rows:
+            messagebox.showinfo(APP_NAME, "There are no related pages to export yet.",
+                                parent=self.window)
+            return
+        path = self.app.save_results(rows, "Deep dive", self.topic, self.window)
+        if path:
+            self.status_var.set(f"Exported {len(rows)} pages to {path}")
+
+    def close(self):
+        self.stop_event.set()   # ends the dive thread at its next step
+        self.window.destroy()
 
 
 def main():

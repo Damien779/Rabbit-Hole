@@ -39,7 +39,7 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 from ddgs import DDGS
 
-HEADERS = {"User-Agent": "RabbitHole/2.2 (+https://github.com/Damien779/Rabbit-Hole)"}
+HEADERS = {"User-Agent": "RabbitHole/2.3 (+https://github.com/Damien779/Rabbit-Hole)"}
 TIMEOUT = (8, 20)   # seconds to connect, seconds to wait for the answer
 
 # Free web search engines to ask. The library's default ("auto") also mixes in

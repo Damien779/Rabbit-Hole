@@ -12,6 +12,7 @@ A Python desktop app for finding resources on any topic. Type a topic and Rabbit
   - **Books:** authors, first publish year, page count and whether there's a free or borrowable e-book.
 - **Search in** (Web tab): **Everywhere**, **Forums and Q&A** (Reddit, Stack Overflow and the other Stack Exchange sites, and Quora), **Wikipedia** (using Wikipedia's own search API), or a **Custom site** you type in, like `realpython.com`.
 - **Load more:** gets the next page for the tab you're on and skips anything already shown. If a page brings back almost nothing new, it automatically tries up to two more pages.
+- **Deep dive** (Web and News tabs): select a result and press **Deep dive** (or right-click it). Rabbit Hole opens that page, checks up to 40 of its links (most promising first, skipping sign-in, sharing and legal pages) and lists the linked pages that match your topic in a new window, best matches first with a relevance score. It obeys each site's `robots.txt`, spaces out visits to the same site, and can be stopped or exported.
 - **Preview pane:** click a result to see its video thumbnail, image or book cover, along with its title, link, details and summary.
 - **Settings:** optional **Brave Search** and **YouTube Data** API keys, with links to get them and a **Test keys** button. The status bar always says where a tab's results came from.
 - **Search options:** **Language** (12 languages), **Results** per page (10–50) and **Time** (past day, week, month or year).
@@ -34,6 +35,7 @@ A Python desktop app for finding resources on any topic. Type a topic and Rabbit
 | Web, "Search in" a forum or site | Brave Search API with `site:` filters (e.g. `(site:reddit.com OR site:stackoverflow.com ...)`), plus a check that every result is really on those sites | The same filters on the free engines (they sometimes ignore them when busy) |
 | Web, "Search in" Wikipedia | [Wikipedia's API](https://www.mediawiki.org/wiki/API:Search) (no key needed) | Same |
 | Books | No key needed | [Open Library](https://openlibrary.org/developers/api), then [Google Books](https://developers.google.com/books), then the [Internet Archive](https://archive.org/advancedsearch.php) |
+| Deep dive | No key needed | The result page itself and the pages it links to, downloaded directly and read with [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) |
 
 **Why not Google?** Google has no free search API for new developers: its Custom Search JSON API is closed to new customers and shuts down on January 1, 2027.
 
@@ -52,10 +54,10 @@ Paste the keys, press **Test keys**, then **Save**. The keys are saved in `%APPD
 
 | File | Purpose |
 |---|---|
-| `RabbitHole.py` | **The app.** tkinter window: search bar, result tabs, preview pane, Load more, Settings, export, Instructions |
+| `RabbitHole.py` | **The app.** tkinter window: search bar, result tabs, preview pane, Load more, Deep dive window, Settings, export, Instructions |
 | `RabbitHoleSearch.py` | `search_web`, `search_videos`, `search_news`, `search_images` and `search_books`. Each returns `(results, next_cursor, source)` and picks an API or free engine with fallbacks |
+| `RabbitHoleDeepDive.py` | `deep_dive`: fetches a page (checking `robots.txt`), parses its title, summary, links and text, ranks the links, and scores each linked page's relevance to the topic. This is version 1's crawler, fetcher, parser and relevance code, combined and trimmed |
 | `RabbitHoleSettings.py` | Loads and saves the API keys in `%APPDATA%\Rabbit Hole\settings.json` |
-| `RabbitHoleCrawler.py`, `RabbitHoleFetcher.py`, `RabbitHoleParser.py`, `RabbitHoleRelevance.py` | Version 1 (the topic crawler). The app doesn't use them anymore; they're kept as a record of how the crawler worked |
 | `build.ps1` | Builds `dist\Rabbit Hole.exe` with PyInstaller |
 | `rabbit_hole.ico`, `version_info.txt` | The app icon and the .exe's version details |
 
@@ -83,9 +85,9 @@ python RabbitHole.py
 
 Or run the Windows app, `dist\Rabbit Hole.exe`, after building it (below). It doesn't need Python installed.
 
-Type a topic, optionally choose where the Web tab searches ("in Forums and Q&A", for example), and press **Search** (or Enter), then click the tabs. Press **Load more** for more results, and double-click a result to open it in your browser. The **Instructions** button explains everything.
+Type a topic, optionally choose where the Web tab searches ("in Forums and Q&A", for example), and press **Search** (or Enter), then click the tabs. Press **Load more** for more results, double-click a result to open it in your browser, or select a web page or news article and press **Deep dive** to find the related pages it links to. The **Instructions** button explains everything.
 
-You can also try the searches without the window: `python RabbitHoleSearch.py`. It uses your saved keys if you have any.
+You can also try the searches without the window: `python RabbitHoleSearch.py`. It uses your saved keys if you have any. `python RabbitHoleDeepDive.py` runs a sample deep dive.
 
 ## Building the .exe
 
@@ -101,6 +103,7 @@ This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit
 - Without keys, if a tab says nothing was found, wait a few minutes and press **Search** again (or add keys in Settings).
 - Video results from the free YouTube backup have no length, views or date.
 - Brave's image search has no pages, so with a Brave key, Images returns everything at once (raise **Results**) and **Load more** is grayed out.
+- Some sites (Reddit, for example) block automated visitors, so a Deep dive from them says it couldn't open the page. A dive takes about half a minute; press **Stop** to end it early and keep what it found.
 
 ## Roadmap
 
@@ -108,12 +111,12 @@ This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit
 - [x] Version 2: tabbed search for web, videos, news, images and books, with previews
 - [x] Version 2.1: optional Brave and YouTube API keys, Load more
 - [x] Version 2.2: "Search in" Forums and Q&A, Wikipedia or a custom site
+- [x] Version 2.3: Deep dive into a result's links (reusing version 1's crawler), version 1 files retired
 - [x] Windows `.exe` with PyInstaller
 - [ ] Save past searches
-- [ ] Open a result's links in a "deep dive" crawl (reusing version 1)
 
 ## Built with
 
-Python, tkinter, [Pillow](https://python-pillow.org/), [requests](https://requests.readthedocs.io/) and [ddgs](https://pypi.org/project/ddgs/), plus the Brave Search API and YouTube Data API.
+Python, tkinter, [Pillow](https://python-pillow.org/), [requests](https://requests.readthedocs.io/), [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) and [ddgs](https://pypi.org/project/ddgs/), plus the Brave Search API and YouTube Data API.
 
 Built by Damien Redd as a Python learning project.
