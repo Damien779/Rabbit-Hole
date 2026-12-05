@@ -1,50 +1,61 @@
 # Rabbit Hole
 
-A Python desktop app that finds learning resources on any topic. Type a topic, and Rabbit Hole searches the web, visits the results, follows their links one level deep, and collects each resource's **type**, **title**, **URL**, **summary** and **links**: web pages, PDFs and videos.
+A Python desktop app for finding resources on any topic. Type a topic and Rabbit Hole searches the **web, videos, news, images and books**, showing each in its own tab with a preview picture and details. It works with no setup, and optional free API keys make the results fuller and more dependable.
 
 ## Features
 
-- **Topic search:** gets starting points from web search engines (DuckDuckGo, Brave, Mojeek, Startpage, Yahoo).
-- **Breadth-first crawl:** visits every search result before any of the links found on them, with adjustable **depth** (0–2) and **max results** (10–100).
-- **Language:** pick a language (English, Spanish, French, German and 8 more) to search that language's region and skip pages that say they're in another language. A **Lang** column shows each page's language.
-- **Per site limit** (3 by default, 1–10 or No limit): caps how many results any one website can contribute, so a single big site can't fill the list. Subdomains count as one site (`docs.python.org` and `www.python.org` are both `python.org`). A full site's remaining pages are skipped without being downloaded, which also speeds up the crawl.
-- **Relevance scoring and filtering:** every result gets a 0–100% **Score** for how well it matches the topic (topic words in the title count most, then the address and summary; body text only counts for words repeated several times; generic words like "tutorial" count half). Pages found by following links must reach the **Relevance** level (Off, Loose 25%, Normal 40%, Strict 60%); search results are always kept. Links with topic words in their address are followed first, so menus and sign-in or job pages don't use up a site's slots.
-- **Sortable table:** click any column heading to sort (click again to reverse); sort by **Score** to put the best matches on top.
-- **Real search engines only:** the search library's default mode also mixes in Wikipedia and Grokipedia as if they were search engines (and they flood the results when the real engines are busy), so Rabbit Hole leaves them out.
-- **Resource types:** web pages, **PDFs** and **videos** (YouTube, Vimeo, Dailymotion or direct video files). PDFs and video files are recorded without being downloaded.
-- **Results table:** filter by type, and double-click a row to open it in your browser.
-- **Details pane:** the title, a clickable URL, the summary and every link found on the page (double-click a link to open it).
-- **Export:** save the results as a **CSV** spreadsheet or a **Markdown** list.
-- **Instructions** button: a built-in guide to every feature.
-- **Red and black theme** with a matching rabbit-hole icon.
-- **Responsive:** the crawl runs in a background thread, so the window never freezes, and **Stop** ends a crawl early.
-- **Polite:** respects each site's `robots.txt`, waits 1 second between requests, and identifies itself with a `User-Agent` that links to this repo.
-- **Blocked sites:** if a search result can't be fetched (blocked, disallowed or down), it's kept using the search engine's title and snippet, marked *(from search)*.
-- **Clean data:** removes `#fragments`, duplicates, non-web links and non-resource files (`robots.txt`, `.xml`, `.css`, `.js`); decodes each page with its own charset; trims titles; falls back to the Open Graph description or first paragraph when a page has no meta description.
+- **Five result tabs:**
+  - **Web:** web pages and the site each one is on.
+  - **Videos:** mostly YouTube, with channel, length, views and publish date.
+  - **News:** articles with the news outlet and date.
+  - **Images:** pictures with the site they're on and their size, plus a link to the full-size image.
+  - **Books:** authors, first publish year, page count and whether there's a free or borrowable e-book.
+- **Search in** (Web tab): **Everywhere**, **Forums and Q&A** (Reddit, Stack Overflow and the other Stack Exchange sites, and Quora), **Wikipedia** (using Wikipedia's own search API), or a **Custom site** you type in, like `realpython.com`.
+- **Load more:** gets the next page for the tab you're on and skips anything already shown. If a page brings back almost nothing new, it automatically tries up to two more pages.
+- **Preview pane:** click a result to see its video thumbnail, image or book cover, along with its title, link, details and summary.
+- **Settings:** optional **Brave Search** and **YouTube Data** API keys, with links to get them and a **Test keys** button. The status bar always says where a tab's results came from.
+- **Search options:** **Language** (12 languages), **Results** per page (10–50) and **Time** (past day, week, month or year).
+- **Searches each tab when you open it**, so one search doesn't send five requests at once.
+- **Fallbacks everywhere:** if an API key fails, the free engines take over and the status bar says why.
+  - Videos without keys fall back to YouTube results from the web engines. YouTube's oEmbed service supplies the exact title and channel.
+  - Books try Open Library, then Google Books, then the Internet Archive.
+- **Sortable columns** and **Export** to CSV or Markdown.
+- **Instructions** button, **red and black theme** and a matching rabbit-hole icon.
+- **Responsive:** searches and preview pictures download in background threads.
 
-## How it works
+## Where results come from
 
-```
-topic ──► search_topic() ──► seed URLs (depth 0)
-                                 │
-                 ┌───────────────┘
-                 ▼
-     robots.txt ok? ──► fetch_page() ──► PDF / video file ──► record it
-                                     └─► HTML ──► parse_page() ──► title / summary / links
-                                                       │
-                                                       └──► links (depth 1) ──► back into the queue
-```
+| Tab | With API keys | Without keys (or if a key fails) |
+|---|---|---|
+| Web | Brave Search API | DuckDuckGo, Brave, Mojeek, Startpage and Yahoo through [ddgs](https://pypi.org/project/ddgs/) (its Wikipedia and Grokipedia "engines" are left out) |
+| Videos | YouTube Data API, then Brave Search API | ddgs video search, then YouTube pages from the web engines plus [YouTube oEmbed](https://oembed.com/) |
+| News | Brave Search API | ddgs news (DuckDuckGo, Bing, Yahoo) |
+| Images | Brave Search API (up to 200 at once) | ddgs images (DuckDuckGo, Bing) |
+| Web, "Search in" a forum or site | Brave Search API with `site:` filters (e.g. `(site:reddit.com OR site:stackoverflow.com ...)`), plus a check that every result is really on those sites | The same filters on the free engines (they sometimes ignore them when busy) |
+| Web, "Search in" Wikipedia | [Wikipedia's API](https://www.mediawiki.org/wiki/API:Search) (no key needed) | Same |
+| Books | No key needed | [Open Library](https://openlibrary.org/developers/api), then [Google Books](https://developers.google.com/books), then the [Internet Archive](https://archive.org/advancedsearch.php) |
+
+**Why not Google?** Google has no free search API for new developers: its Custom Search JSON API is closed to new customers and shuts down on January 1, 2027.
+
+**Why the free engines can be limited:** they're websites built for people, not programs, so they stop answering when one computer searches a lot. API keys avoid that.
+
+## Getting the API keys (optional, free)
+
+Open **Settings** in the app. Each key has a link to where you get it.
+
+- **Brave Search API** ([api-dashboard.search.brave.com](https://api-dashboard.search.brave.com/)): sign up and create a key on the Search plan. Brave includes $5 of free credit every month (about 1,000 searches).
+- **YouTube Data API v3** ([Google Cloud console](https://console.cloud.google.com/apis/library/youtube.googleapis.com)): create a project, enable **YouTube Data API v3**, then go to **Credentials > Create credentials > API key**. It's free, with about 100 video searches a day.
+
+Paste the keys, press **Test keys**, then **Save**. The keys are saved in `%APPDATA%\Rabbit Hole\settings.json` on your PC, **not** in the project folder, so they can't be committed to GitHub.
 
 ## Project structure
 
 | File | Purpose |
 |---|---|
-| `RabbitHole.py` | **The app.** tkinter window: search bar, results table, details pane, export |
-| `RabbitHoleCrawler.py` | `crawl(topic, max_depth, max_pages, ...)`: runs the crawl and reports each result |
-| `RabbitHoleSearch.py` | `search_topic(topic, language)`: gets search results from DuckDuckGo and other engines |
-| `RabbitHoleFetcher.py` | `fetch_page(url)`: checks `robots.txt` and downloads a page; returns the response or `None` |
-| `RabbitHoleParser.py` | `parse_page(html, base_url)`: returns the title, summary, cleaned links, language and visible text |
-| `RabbitHoleRelevance.py` | `relevance_score(...)` and `url_score(...)`: how well a page or link matches the topic |
+| `RabbitHole.py` | **The app.** tkinter window: search bar, result tabs, preview pane, Load more, Settings, export, Instructions |
+| `RabbitHoleSearch.py` | `search_web`, `search_videos`, `search_news`, `search_images` and `search_books`. Each returns `(results, next_cursor, source)` and picks an API or free engine with fallbacks |
+| `RabbitHoleSettings.py` | Loads and saves the API keys in `%APPDATA%\Rabbit Hole\settings.json` |
+| `RabbitHoleCrawler.py`, `RabbitHoleFetcher.py`, `RabbitHoleParser.py`, `RabbitHoleRelevance.py` | Version 1 (the topic crawler). The app doesn't use them anymore; they're kept as a record of how the crawler worked |
 | `build.ps1` | Builds `dist\Rabbit Hole.exe` with PyInstaller |
 | `rabbit_hole.ico`, `version_info.txt` | The app icon and the .exe's version details |
 
@@ -70,11 +81,11 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 python RabbitHole.py
 ```
 
-Or run the Windows app, `dist\Rabbit Hole.exe`, after building it (below). It needs no Python install.
+Or run the Windows app, `dist\Rabbit Hole.exe`, after building it (below). It doesn't need Python installed.
 
-Type a topic, choose a depth, the maximum number of results, a per-site limit, a language and a relevance level, and press **Search** (or Enter). The **Instructions** button explains every setting.
+Type a topic, optionally choose where the Web tab searches ("in Forums and Q&A", for example), and press **Search** (or Enter), then click the tabs. Press **Load more** for more results, and double-click a result to open it in your browser. The **Instructions** button explains everything.
 
-You can also run the crawler without the window (`python RabbitHoleCrawler.py`), and each module has its own test block.
+You can also try the searches without the window: `python RabbitHoleSearch.py`. It uses your saved keys if you have any.
 
 ## Building the .exe
 
@@ -83,33 +94,26 @@ pip install pyinstaller
 .\build.ps1
 ```
 
-This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit icon and version details (right-click > Properties > Details). The `build`, `dist` and `.spec` outputs are ignored by Git.
+This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit icon and version details (right-click > Properties > Details). The .exe uses the same saved keys. The `build`, `dist` and `.spec` outputs are ignored by Git.
 
 ## Good to know
 
-- Search engines sometimes limit automated searches. If a search returns nothing, wait a minute and try again.
-- Some sites refuse crawlers. Those results show up *(from search)* with no links.
-- Depth 2 can take a long time. Use **Max results** to keep crawls small.
-- Language detection uses each page's own `lang` tag. Pages that don't declare a language show **?** and are kept. For best results, type the topic in the language you picked.
-- A crawl stops after downloading 4 pages per result wanted, so a search where most pages get skipped can't run forever.
-- If results still lean on one website, lower **Per site** (1 gives the most variety).
-- If useful pages are being skipped as off-topic, set **Relevance** to Loose or Off; if too many unrelated pages get through, use Strict.
+- Without keys, if a tab says nothing was found, wait a few minutes and press **Search** again (or add keys in Settings).
+- Video results from the free YouTube backup have no length, views or date.
+- Brave's image search has no pages, so with a Brave key, Images returns everything at once (raise **Results**) and **Load more** is grayed out.
 
 ## Roadmap
 
-- [x] Fetch pages, parse titles, summaries and links
-- [x] Topic search for seed URLs
-- [x] Breadth-first crawler with depth and result limits
-- [x] Encoding fix, trimmed titles, blocked-site fallback, junk-URL filter
-- [x] PDFs and videos
-- [x] Respect `robots.txt`
-- [x] tkinter GUI with background crawling, type filter and CSV/Markdown export
-- [x] Relevance scoring, filtering and sortable results
-- [ ] Save past searches
+- [x] Version 1: topic crawler (fetch, parse, breadth-first crawl, language and relevance filters)
+- [x] Version 2: tabbed search for web, videos, news, images and books, with previews
+- [x] Version 2.1: optional Brave and YouTube API keys, Load more
+- [x] Version 2.2: "Search in" Forums and Q&A, Wikipedia or a custom site
 - [x] Windows `.exe` with PyInstaller
+- [ ] Save past searches
+- [ ] Open a result's links in a "deep dive" crawl (reusing version 1)
 
 ## Built with
 
-Python, tkinter, [requests](https://requests.readthedocs.io/), [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) and [ddgs](https://pypi.org/project/ddgs/).
+Python, tkinter, [Pillow](https://python-pillow.org/), [requests](https://requests.readthedocs.io/) and [ddgs](https://pypi.org/project/ddgs/), plus the Brave Search API and YouTube Data API.
 
 Built by Damien Redd as a Python learning project.

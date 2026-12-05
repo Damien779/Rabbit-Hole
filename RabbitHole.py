@@ -1,12 +1,18 @@
-"""Rabbit Hole: search a topic, crawl the results, and browse what it finds.
+"""Rabbit Hole: search the web, videos, news, images and books for any topic.
 
-Run this file to open the app. The crawl runs in a background thread so the
-window stays responsive. tkinter widgets may only be touched from the main
-thread, so the crawl thread puts its news on a queue and the window checks
-that queue every 100 ms.
+Run this file to open the app. Each tab searches the first time you open it for
+a topic, so one search doesn't fire off five requests at once (search engines
+limit how many requests they accept in a short time). "Load more" gets the next
+page for the tab you're on. Optional API keys (Settings) make results fuller and
+more dependable; they're stored by RabbitHoleSettings.py outside the project.
+
+Searches and preview pictures are downloaded in background threads so the window
+stays responsive. tkinter widgets may only be touched from the main thread, so
+the threads put their news on a queue and the window checks it every 100 ms.
 """
 
 import csv
+import io
 import os
 import queue
 import re
@@ -15,138 +21,137 @@ import threading
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
-from urllib.parse import urlsplit
 
-from RabbitHoleCrawler import crawl
+import requests
+from PIL import Image, ImageTk
+
+from RabbitHoleSearch import (HEADERS, SEARCHES, SearchError, clean_domain, test_brave_key,
+                              test_youtube_key)
+from RabbitHoleSettings import SETTINGS_FILE, load_settings, save_settings
+
+# Where to get each API key (opened from the Settings window).
+BRAVE_KEY_URL = "https://api-dashboard.search.brave.com/"
+YOUTUBE_KEY_URL = "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
 
 APP_NAME = "Rabbit Hole"
-TYPE_FILTERS = ("All", "Page", "PDF", "Video")
+ICON_FILE = "rabbit_hole.ico"
+POLL_MS = 100           # how often the window checks for news from background threads
 
-# Choices for "Per site": the most results to keep from any one website.
-PER_SITE_CHOICES = [str(n) for n in range(1, 11)] + ["No limit"]
-
-# Relevance filter: name shown in the menu -> lowest score kept for pages found by
-# following links (search results are always kept).
-# Tuned on a real crawl: tutorials on the topic scored 50-100%; app-store pages,
-# YouTube channels, job boards and unrelated docs scored 0-33%.
-RELEVANCE_LEVELS = {"Off": 0.0, "Loose": 0.25, "Normal": 0.4, "Strict": 0.6}
-
-# Results table columns: (id, heading, width, stretches when the window grows).
-COLUMNS = (
-    ("type", "Type", 70, False),
-    ("lang", "Lang", 55, False),
-    ("score", "Score", 65, False),
-    ("title", "Title", 470, True),
-    ("site", "Site", 200, False),
-    ("depth", "Depth", 60, False),
-)
-
-# Language picker: name shown in the menu -> two-letter code (None = any language).
+# Search settings.
 LANGUAGES = {
     "Any": None, "English": "en", "Spanish": "es", "French": "fr", "German": "de",
     "Italian": "it", "Portuguese": "pt", "Dutch": "nl", "Polish": "pl",
     "Russian": "ru", "Japanese": "ja", "Korean": "ko", "Chinese": "zh",
 }
-POLL_MS = 100           # how often the window checks for news from the crawl thread
-ICON_FILE = "rabbit_hole.ico"
+RESULT_COUNTS = ("10", "20", "30", "50")
+MAX_EXTRA_PAGES = 2     # extra pages Load more fetches by itself when a page adds almost nothing
+TIME_LIMITS = {"Any time": None, "Past day": "d", "Past week": "w",
+               "Past month": "m", "Past year": "y"}
+# "Search in" choices for the Web tab: menu name -> kind of place.
+PLACES = {"Everywhere": None, "Forums and Q&A": "forums", "Wikipedia": "wikipedia",
+          "Custom site...": "site"}
+
+# Each tab's table columns: (key, heading, width, stretches when the window grows).
+# The key is a result field ("title", "source", "date") or a key in result["details"].
+TAB_COLUMNS = {
+    "Web": (("title", "Title", 600, True), ("source", "Site", 240, False)),
+    "Videos": (("title", "Title", 430, True), ("source", "Channel", 180, False),
+               ("Length", "Length", 70, False), ("Views", "Views", 100, False),
+               ("date", "Published", 100, False)),
+    "News": (("title", "Title", 520, True), ("source", "Source", 220, False),
+             ("date", "Date", 100, False)),
+    "Images": (("title", "Title", 520, True), ("source", "Site", 220, False),
+               ("Size", "Size", 110, False)),
+    "Books": (("title", "Title", 430, True), ("source", "Author", 200, False),
+              ("date", "Year", 60, False), ("E-book", "E-book", 200, False)),
+}
+
+PREVIEW_SIZE = (280, 200)          # largest preview picture (width, height)
+IMAGE_PREVIEW_SIZE = (360, 260)    # images get a bigger preview
 
 # Red and black color scheme.
 BG_COLOR = "#121212"        # window background (near-black)
-PANEL_COLOR = "#1E1E1E"     # table, text boxes and fields
+PANEL_COLOR = "#1E1E1E"     # tables, text boxes and fields
 BORDER_COLOR = "#333333"
 TEXT_COLOR = "#EDEDED"      # main text (off-white)
-MUTED_COLOR = "#8C8C8C"     # "(from search)" rows, disabled text
+MUTED_COLOR = "#8C8C8C"     # secondary text
 ACCENT_COLOR = "#C62828"    # buttons, selection, headings
 ACCENT_HOVER = "#E53935"
 ACCENT_PRESSED = "#8E1B1B"
-LINK_COLOR = "#FF5C5C"      # clickable URL (lighter red so it reads on black)
-SEARCH_ROW_COLOR = MUTED_COLOR
+LINK_COLOR = "#FF5C5C"      # clickable links (lighter red so they read on black)
 FONT = ("Segoe UI", 10)
 
 # Text for the Instructions window: (heading, body) pairs.
 HELP_SECTIONS = [
     ("Searching",
-     "Type a topic in the Topic box and press Search (or Enter). Rabbit Hole asks a search "
-     "engine for pages about your topic, visits each one, then follows the links it finds "
-     "on them. Results appear in the table as they're found, and the status bar at the "
-     "bottom shows how far along the crawl is."),
-    ("Depth and Max results",
-     "Depth is how far to follow links past the search results:\n"
-     "  0 = only the search results\n"
-     "  1 = the search results plus the links on them (the default)\n"
-     "  2 = one more level of links (slower, and the results wander further from your topic)\n\n"
-     "Max results is when to stop: the crawl ends once this many resources are collected. "
-     "Rabbit Hole waits 1 second between pages so it doesn't overload any website, so "
-     "30 results takes about half a minute."),
-    ("Language",
-     "Pick a language before you search to get resources in that language. Rabbit Hole "
-     "asks the search engines for results from that language's region, then checks each "
-     "page's language and skips pages in other languages (and the links on them). The "
-     "status bar says how many were skipped when the crawl ends.\n\n"
-     "The Lang column shows each page's language code (EN, ES, FR...). \"?\" means the "
-     "page doesn't say what language it's in; those pages are kept, so give them a quick "
-     "look. Typing your topic in that language helps a lot: \"tutorial de python\" finds "
-     "more Spanish pages than \"python tutorial\"."),
-    ("Per site",
-     "The most results to keep from any one website (3 by default). Without a limit, one "
-     "big site can fill the whole list, because most links on a page point to the same "
-     "site. Once a website has this many results, Rabbit Hole skips the rest of its pages "
-     "without downloading them, which also makes the crawl faster.\n\n"
-     "Subdomains count as the same website: docs.python.org and www.python.org are both "
-     "python.org. That includes YouTube, so for a video search (\"learn python youtube\") "
-     "raise Per site or choose \"No limit\".\n\n"
-     "Choose 1 for the widest variety of websites, or \"No limit\" to dig deep into a "
-     "single site. The status bar shows how many websites the results came from."),
-    ("Relevance and the Score column",
-     "Every result gets a Score from 0% to 100% for how well it matches your topic. Topic "
-     "words in the title count the most, then words in the web address and summary. Words "
-     "in the rest of the page only count if they appear several times (menus and footers "
-     "mention lots of words once). Related word forms count too: \"scraping\" also matches "
-     "\"scraper\" and \"scrape\". Small words like \"the\" and \"for\", and \"pdf\" or "
-     "\"youtube\", are ignored, and general words like \"tutorial\" or \"guide\" count half "
-     "as much as the subject.\n\n"
-     "The Relevance setting decides how high a score a page found by following links "
-     "needs to be kept:\n"
-     "  Off = keep everything\n"
-     "  Loose = 25% or more\n"
-     "  Normal = 40% or more (the default)\n"
-     "  Strict = 60% or more (fewer, more focused results)\n\n"
-     "Search results are always kept, because the search engine already picked them. "
-     "Rabbit Hole also follows the most promising links first (the ones with topic words "
-     "in their address), so menus, sign-in and \"Jobs\" pages don't take a website's "
-     "Per site slots. The status bar says how many off-topic pages were skipped."),
-    ("Stop",
-     "Press Stop to end a crawl early. Everything found so far stays in the table."),
-    ("Resource types and the Show filter",
-     "Each result has a Type:\n"
-     "  Page = a normal web page (articles, tutorials, documentation)\n"
-     "  PDF = a PDF document. It isn't downloaded; the summary shows its size when the "
-     "website reports it.\n"
-     "  Video = a YouTube, Vimeo or Dailymotion page, or a video file\n\n"
-     "Use Show to list only one type. \"6 shown of 30\" means the filter is hiding the rest."),
-    ("Reading a result",
-     "Click a row to see its details underneath: the title, its web address, a short "
-     "summary, and every link found on that page. Drag the bar between the table and the "
-     "details to give either one more room.\n\n"
-     "Double-click a row, or click the red web address, to open it in your browser. "
-     "Double-click any link in the list to open that link.\n\n"
+     "Type a topic and press Search (or Enter). Results are split into tabs: Web, Videos, "
+     "News, Images and Books. The tab you're on searches right away; each other tab "
+     "searches the first time you open it. That way one search doesn't send five requests "
+     "at once, which keeps the search engines from limiting you. Each tab shows how many "
+     "results it found, like \"Videos (20)\", and the status bar says where they came from.\n\n"
+     "Load more: gets the next page of results for the tab you're on and adds them to the "
+     "list (results already shown aren't repeated). It's grayed out when there are no more."),
+    ("Search in (Web tab)",
+     "The \"in\" menu next to the topic chooses where the Web tab searches:\n"
+     "  Everywhere = the whole web (the default)\n"
+     "  Forums and Q&A = only Reddit, Stack Overflow and the other Stack Exchange sites "
+     "(Super User, Server Fault, Ask Ubuntu...) and Quora: good for real people's answers "
+     "and discussions\n"
+     "  Wikipedia = Wikipedia articles, using Wikipedia's own search (in the chosen "
+     "Language's Wikipedia), with a short intro and a picture\n"
+     "  Custom site... = type any website, like realpython.com or docs.python.org\n\n"
+     "It only changes the Web tab; Videos, News, Images and Books search as usual. Pick a "
+     "place, then press Search. Forums and custom sites work best with a Brave API key "
+     "(Settings), because the free engines often ignore the \"only these sites\" request "
+     "when they're busy."),
+    ("Search settings",
+     "Language: prefer results in that language (the search engines use that language's "
+     "region; books are filtered by language).\n\n"
+     "Results: how many results each tab asks for (10, 20, 30 or 50). Sometimes fewer "
+     "come back.\n\n"
+     "Time: only results from the past day, week, month or year. It applies to Web, News, "
+     "Images and Videos (videos support up to \"Past month\"). Books ignore it.\n\n"
+     "Change a setting, then press Search again to use it."),
+    ("API keys (Settings)",
+     "Rabbit Hole works without any setup, using free search engines. But those engines "
+     "limit how many searches you can make, so results can be short or missing when you "
+     "search a lot. Free API keys make results fuller and more dependable:\n\n"
+     "Brave Search API key: used for Web, News and Images (and Videos if there's no YouTube "
+     "key). Brave gives $5 of free credit every month, which is about 1,000 searches.\n"
+     "YouTube Data API key: used for Videos, with real lengths, views and dates. Free, "
+     "about 100 video searches a day.\n\n"
+     "Click Settings, use the links to get each key, paste the keys in, press Test keys to "
+     "check them, then Save. Keys are stored on this PC only (in your Windows profile, not "
+     "the project folder). If a key stops working (wrong key, or the free amount is used "
+     "up), Rabbit Hole falls back to the free engines and the status bar says why."),
+    ("The tabs",
+     "Web: web pages, with the site each one is on.\n"
+     "Videos: mostly YouTube, with the channel, length, views and publish date. Without "
+     "keys, when free video search is busy, Rabbit Hole finds YouTube videos through the "
+     "web search engines instead. Those show the title, channel and thumbnail, but no "
+     "length, views or date.\n"
+     "News: news articles, with the news outlet and date.\n"
+     "Images: pictures, with the site they're on and their size.\n"
+     "Books: from Open Library, with authors, first publish year, pages and whether "
+     "there's a free or borrowable e-book. If Open Library is down, Rabbit Hole tries "
+     "Google Books, then the Internet Archive (the details say which one was used)."),
+    ("Looking at a result",
+     "Click a result to see it below the table: a preview picture (video thumbnail, image "
+     "or book cover), the title, its web address, extra details and a summary. Drag the "
+     "bar between the table and the details to give either one more room.\n\n"
+     "Double-click a result, or click the red web address, to open it in your browser. "
+     "For images, \"Open full-size image\" opens just the picture.\n\n"
      "Click a column heading to sort by it (an arrow shows which one). Click it again to "
-     "reverse the order. Sorting by Score puts the best matches on top."),
-    ("\"(from search)\" results",
-     "Some websites block crawlers, or ask them not to visit (in their robots.txt file). "
-     "Rabbit Hole respects that and still lists the page, using the title and summary the "
-     "search engine provided. These rows are gray, marked \"(from search)\", and have no links."),
+     "reverse the order."),
     ("Exporting",
-     "Export... saves the results that are currently shown (after the Show filter), in "
-     "the table's current order:\n"
-     "  CSV = opens in Excel or Google Sheets (includes Language and Score)\n"
+     "Export... saves the results of the tab you're on, in the table's current order:\n"
+     "  CSV = opens in Excel or Google Sheets\n"
      "  Markdown (.md) = a list of clickable links, good for notes"),
-    ("Tips",
-     "If a search finds nothing, wait a minute and try again. Search engines sometimes "
-     "limit automated searches when several are run close together.\n\n"
-     "Specific topics work best: \"python web scraping tutorial\" finds better resources "
-     "than \"python\".\n\n"
-     "Add \"pdf\" or \"youtube\" to your topic to find more of those types."),
+    ("If a search finds nothing",
+     "The free search engines limit how many searches can be made in a short time. If a "
+     "tab says nothing was found or the engines aren't answering, wait a few minutes and "
+     "press Search again, or add API keys in Settings. Specific topics work best: \"python "
+     "web scraping tutorial\" finds better results than \"python\"."),
 ]
 
 
@@ -160,13 +165,31 @@ def resource_path(name):
     return os.path.join(base, name)
 
 
+def field(result, key):
+    """Return a result's value for a table column: a top-level field or a detail."""
+    if key in result:
+        return result[key]
+    return result["details"].get(key, "")
+
+
+def sort_value(text):
+    """How to sort a column value: numbers and times ("1,234", "12:09") by size, text A to Z."""
+    plain = text.replace(",", "").strip()
+    if re.fullmatch(r"\d+(:\d+)*", plain):
+        total = 0
+        for part in plain.split(":"):      # "1:02:03" -> 3723 seconds
+            total = total * 60 + int(part)
+        return (0, total, "")
+    return (1, 0, plain.lower())           # text sorts after numbers
+
+
 def apply_theme(root):
     """Style every widget in the red and black color scheme.
 
     ttk widgets are styled through ttk.Style. The "clam" theme is used because,
     unlike the native Windows theme, it lets us change button and field colors.
-    Classic tk widgets (Text, Listbox, the combobox's drop-down list) don't use
-    ttk styles, so their colors are set with option_add before they're created.
+    Classic tk widgets (Text, the combobox's drop-down list) don't use ttk
+    styles, so their colors are set directly or with option_add.
     """
     root.configure(bg=BG_COLOR)
     root.option_add("*TCombobox*Listbox.background", PANEL_COLOR)
@@ -190,16 +213,25 @@ def apply_theme(root):
               background=[("disabled", "#3A3A3A"), ("pressed", ACCENT_PRESSED), ("active", ACCENT_HOVER)],
               foreground=[("disabled", MUTED_COLOR)])
 
-    for field in ("TEntry", "TSpinbox", "TCombobox"):
-        style.configure(field, fieldbackground=PANEL_COLOR, foreground=TEXT_COLOR,
+    for widget in ("TEntry", "TCombobox"):
+        style.configure(widget, fieldbackground=PANEL_COLOR, foreground=TEXT_COLOR,
                         insertcolor=TEXT_COLOR, arrowcolor=TEXT_COLOR, background=PANEL_COLOR,
                         bordercolor=BORDER_COLOR, lightcolor=PANEL_COLOR, darkcolor=PANEL_COLOR)
-        style.map(field,
+        style.map(widget,
                   fieldbackground=[("readonly", PANEL_COLOR), ("disabled", BG_COLOR)],
                   bordercolor=[("focus", ACCENT_COLOR)],
                   lightcolor=[("focus", ACCENT_COLOR)],
                   selectbackground=[("readonly", PANEL_COLOR)],
                   selectforeground=[("readonly", TEXT_COLOR)])
+
+    # Tabs: dark when not selected, red when selected.
+    style.configure("TNotebook", background=BG_COLOR, borderwidth=0, tabmargins=(0, 4, 0, 0))
+    style.configure("TNotebook.Tab", background=PANEL_COLOR, foreground=TEXT_COLOR,
+                    bordercolor=BORDER_COLOR, padding=(16, 6), font=("Segoe UI", 10, "bold"))
+    style.map("TNotebook.Tab",
+              background=[("selected", ACCENT_COLOR), ("active", "#2A2A2A")],
+              foreground=[("selected", "white")],
+              lightcolor=[("selected", ACCENT_COLOR)])
 
     style.configure("Treeview", background=PANEL_COLOR, fieldbackground=PANEL_COLOR,
                     foreground=TEXT_COLOR, bordercolor=BORDER_COLOR, rowheight=24)
@@ -213,31 +245,61 @@ def apply_theme(root):
                     bordercolor=BG_COLOR, arrowcolor=TEXT_COLOR)
     style.map("Vertical.TScrollbar", background=[("active", ACCENT_COLOR)])
 
+    style.configure("TCheckbutton", background=BG_COLOR, foreground=TEXT_COLOR,
+                    indicatorbackground=PANEL_COLOR, indicatorforeground="white",
+                    focuscolor=BG_COLOR)
+    style.map("TCheckbutton", background=[("active", BG_COLOR)],
+              indicatorbackground=[("selected", ACCENT_COLOR)])
+
     style.configure("Sash", sashthickness=6, gripcount=0, background=BORDER_COLOR)
     style.configure("Title.TLabel", font=("Segoe UI", 12, "bold"), foreground=TEXT_COLOR)
     style.configure("Link.TLabel", foreground=LINK_COLOR)
+    style.configure("Muted.TLabel", foreground=MUTED_COLOR)
+    style.configure("Message.TLabel", foreground=MUTED_COLOR, font=("Segoe UI", 11),
+                    background=PANEL_COLOR, padding=(16, 14))
+    style.configure("Preview.TLabel", background=PANEL_COLOR, foreground=MUTED_COLOR,
+                    anchor="center")
     style.configure("Status.TLabel", background="#000000", foreground=MUTED_COLOR)
 
 
+class SearchTab:
+    """One tab: its table, its results, and which search it has shown."""
+
+    def __init__(self, name, frame, table, message):
+        self.name = name
+        self.frame = frame
+        self.table = table
+        self.message = message        # label shown instead of results ("Searching...")
+        self.results = []
+        self.searched = None          # the search settings these results are for
+        self.next_cursor = None       # how to get the next page ("Load more"), or None
+        self.extra_pages = 0          # pages fetched automatically for the last Load more
+        self.source = ""              # where the results came from, for the status bar
+        self.sort_column = None       # column key the table is sorted by (None = search order)
+        self.sort_descending = False
+
+
 class RabbitHoleApp:
-    """The main window: search bar, results table, details pane and status bar."""
+    """The main window: search bar, result tabs, details pane and status bar."""
 
     def __init__(self, root):
         self.root = root
-        self.results = []                 # every result from the current crawl
-        self.topic = ""                   # topic of the current crawl (used for export)
-        self.max_pages = 0
-        self.messages = queue.Queue()     # crawl thread -> window
-        self.stop_event = threading.Event()
-        self.worker = None
+        self.tabs = {}                    # tab name -> SearchTab
+        self.search = None                # current search settings (topic, language, count, time)
+        self.pending = []                 # (tab name, load more?) waiting for their search to run
+        self.worker = None                # the background search thread
+        self.running = None               # name of the tab whose search is running (or None)
+        self.messages = queue.Queue()     # background threads -> window
+        self.previews = {}                # picture URL -> PhotoImage (None = couldn't load)
+        self.loading_previews = set()
+        self.preview_photo = None         # keeps the shown picture from being garbage-collected
         self.help_window = None           # the Instructions window, while it's open
-        self.last_status = ""             # the crawl's most recent status message
-        self.sort_column = None           # column id the table is sorted by (None = found order)
-        self.sort_descending = False
+        self.settings_window = None       # the Settings window, while it's open
+        self.keys = load_settings()       # saved API keys ("" when not set)
 
         root.title(APP_NAME)
-        root.geometry("1050x700")
-        root.minsize(800, 520)
+        root.geometry("1100x740")
+        root.minsize(820, 580)
         try:
             root.iconbitmap(resource_path(ICON_FILE))
         except tk.TclError:
@@ -247,13 +309,12 @@ class RabbitHoleApp:
         # Build the status bar first so it keeps its space when the window shrinks.
         self.build_status_bar()
         self.build_search_bar()
-        self.build_filter_bar()
         self.paned = ttk.PanedWindow(root, orient="vertical")
         self.paned.pack(fill="both", expand=True, padx=10, pady=(0, 6))
-        self.build_results_table()
+        self.build_tabs()
         self.build_details()
 
-        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.protocol("WM_DELETE_WINDOW", root.destroy)
         root.after(POLL_MS, self.poll_messages)
         self.topic_entry.focus_set()
 
@@ -265,330 +326,386 @@ class RabbitHoleApp:
                   anchor="w", padding=(10, 4)).pack(side="bottom", fill="x")
 
     def build_search_bar(self):
-        # Row 1: topic and buttons. The buttons are packed first (on the right) so
-        # they always get their space; the topic box stretches to fill the rest.
+        # Row 1: topic, Search, Instructions and Settings. The buttons are packed first
+        # (on the right) so they always get their space; the topic box fills the rest.
         bar = ttk.Frame(self.root, padding=(10, 10, 10, 6))
         bar.pack(fill="x")
-
-        self.stop_button = ttk.Button(bar, text="Stop", command=self.stop_crawl)
-        self.stop_button.pack(side="right", padx=(6, 0))
-        self.stop_button.state(["disabled"])
-        self.search_button = ttk.Button(bar, text="Search", command=self.start_crawl)
+        ttk.Button(bar, text="Settings", command=self.open_settings).pack(side="right", padx=(6, 0))
+        ttk.Button(bar, text="Instructions", command=self.open_instructions).pack(side="right", padx=(6, 0))
+        self.search_button = ttk.Button(bar, text="Search", command=self.start_search)
         self.search_button.pack(side="right")
+
+        # "in [Everywhere]": where the Web tab searches. The website box only shows
+        # when "Custom site..." is picked.
+        place_frame = ttk.Frame(bar)
+        place_frame.pack(side="right", padx=(0, 12))
+        ttk.Label(place_frame, text="in").pack(side="left", padx=(0, 4))
+        self.place_var = tk.StringVar(value="Everywhere")
+        place_box = ttk.Combobox(place_frame, textvariable=self.place_var, values=list(PLACES),
+                                 state="readonly", width=17)
+        place_box.pack(side="left")
+        place_box.bind("<<ComboboxSelected>>", self.on_place_changed)
+        self.site_var = tk.StringVar()
+        self.site_entry = ttk.Entry(place_frame, textvariable=self.site_var, width=18)
+        self.site_entry.bind("<Return>", self.start_search)
 
         ttk.Label(bar, text="Topic:").pack(side="left")
         self.topic_var = tk.StringVar()
         self.topic_entry = ttk.Entry(bar, textvariable=self.topic_var, width=20)
         self.topic_entry.pack(side="left", fill="x", expand=True, padx=(4, 12))
-        self.topic_entry.bind("<Return>", self.start_crawl)
+        self.topic_entry.bind("<Return>", self.start_search)
 
-        # Row 2: crawl settings (used by the next search).
-        bar = ttk.Frame(self.root, padding=(10, 0, 10, 6))
+        # Row 2: search settings on the left, Load more and Export on the right.
+        bar = ttk.Frame(self.root, padding=(10, 0, 10, 4))
         bar.pack(fill="x")
-
-        # Read-only spinboxes: the arrows are the only way to change them,
-        # so they always hold a valid value.
-        ttk.Label(bar, text="Depth:").pack(side="left")
-        self.depth_var = tk.StringVar(value="1")
-        ttk.Spinbox(bar, from_=0, to=2, textvariable=self.depth_var, width=3,
-                    state="readonly").pack(side="left", padx=(4, 12))
-
-        ttk.Label(bar, text="Max results:").pack(side="left")
-        self.pages_var = tk.StringVar(value="30")
-        ttk.Spinbox(bar, from_=10, to=100, increment=10, textvariable=self.pages_var,
-                    width=4, state="readonly").pack(side="left", padx=(4, 12))
-
-        ttk.Label(bar, text="Per site:").pack(side="left")
-        self.per_site_var = tk.StringVar(value="3")
-        ttk.Spinbox(bar, values=PER_SITE_CHOICES, textvariable=self.per_site_var,
-                    width=8, state="readonly", wrap=False).pack(side="left", padx=(4, 12))
-
-        ttk.Label(bar, text="Language:").pack(side="left")
-        self.language_var = tk.StringVar(value="Any")
-        ttk.Combobox(bar, textvariable=self.language_var, values=list(LANGUAGES),
-                     state="readonly", width=11).pack(side="left", padx=(4, 12))
-
-        ttk.Label(bar, text="Relevance:").pack(side="left")
-        self.relevance_var = tk.StringVar(value="Normal")
-        ttk.Combobox(bar, textvariable=self.relevance_var, values=list(RELEVANCE_LEVELS),
-                     state="readonly", width=8).pack(side="left", padx=(4, 0))
-
-    def build_filter_bar(self):
-        bar = ttk.Frame(self.root, padding=(10, 0, 10, 6))
-        bar.pack(fill="x")
-
-        ttk.Label(bar, text="Show:").pack(side="left")
-        self.filter_var = tk.StringVar(value="All")
-        type_box = ttk.Combobox(bar, textvariable=self.filter_var, values=TYPE_FILTERS,
-                                state="readonly", width=8)
-        type_box.pack(side="left", padx=(4, 12))
-        type_box.bind("<<ComboboxSelected>>", lambda event: self.refresh_table())
-
-        self.count_var = tk.StringVar()
-        ttk.Label(bar, textvariable=self.count_var).pack(side="left")
-
         self.export_button = ttk.Button(bar, text="Export...", command=self.export)
         self.export_button.pack(side="right")
-        self.export_button.state(["disabled"])
-        ttk.Button(bar, text="Instructions", command=self.open_instructions).pack(side="right", padx=(0, 6))
+        self.more_button = ttk.Button(bar, text="Load more", command=self.load_more)
+        self.more_button.pack(side="right", padx=(0, 6))
+        self.more_button.state(["disabled"])
 
-    def build_results_table(self):
-        frame = ttk.Frame(self.paned)
-        self.paned.add(frame, weight=3)
+        self.language_var = self.add_choice(bar, "Language:", list(LANGUAGES), "Any", 11)
+        self.count_var = self.add_choice(bar, "Results:", RESULT_COUNTS, "20", 5)
+        self.time_var = self.add_choice(bar, "Time:", list(TIME_LIMITS), "Any time", 11)
 
-        self.table = ttk.Treeview(frame, columns=[column[0] for column in COLUMNS],
-                                  show="headings", selectmode="browse")
-        for name, heading, width, stretch in COLUMNS:
-            # Clicking a heading sorts by that column (the default argument
-            # name=name gives each lambda its own column).
-            self.table.heading(name, text=heading, anchor="w",
-                               command=lambda name=name: self.sort_by(name))
-            self.table.column(name, width=width, stretch=stretch, anchor="w")
-        self.table.tag_configure("search", foreground=SEARCH_ROW_COLOR)
+    def on_place_changed(self, event=None):
+        """Show the website box only for "Custom site..."."""
+        if PLACES[self.place_var.get()] == "site":
+            self.site_entry.pack(side="left", padx=(6, 0))
+            self.site_entry.focus_set()
+        else:
+            self.site_entry.pack_forget()
 
-        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.table.yview)
-        self.table.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        self.table.pack(side="left", fill="both", expand=True)
+    def add_choice(self, bar, label, values, default, width):
+        """Add a label and a read-only drop-down list to a bar; return its variable."""
+        ttk.Label(bar, text=label).pack(side="left")
+        variable = tk.StringVar(value=default)
+        ttk.Combobox(bar, textvariable=variable, values=values, state="readonly",
+                     width=width).pack(side="left", padx=(4, 14))
+        return variable
 
-        self.table.bind("<<TreeviewSelect>>", self.show_details)
-        self.table.bind("<Double-1>", self.open_selected)
+    def build_tabs(self):
+        self.notebook = ttk.Notebook(self.paned)
+        self.paned.add(self.notebook, weight=3)
+
+        for name, columns in TAB_COLUMNS.items():
+            frame = ttk.Frame(self.notebook)
+            self.notebook.add(frame, text=name)
+
+            # Shown instead of the table while searching, or when there's nothing to show.
+            message = ttk.Label(frame, style="Message.TLabel", anchor="w", justify="left")
+            frame.bind("<Configure>", lambda event, label=message:
+                       label.configure(wraplength=event.width - 40))
+
+            table = ttk.Treeview(frame, columns=[column[0] for column in columns],
+                                 show="headings", selectmode="browse")
+            for key, heading, width, stretch in columns:
+                # The default argument tab=name gives each lambda its own tab and column.
+                table.heading(key, text=heading, anchor="w",
+                              command=lambda tab=name, key=key: self.sort_by(tab, key))
+                table.column(key, width=width, stretch=stretch, anchor="w")
+            scrollbar = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
+            table.configure(yscrollcommand=scrollbar.set)
+            scrollbar.pack(side="right", fill="y")
+            table.pack(side="left", fill="both", expand=True)
+            table.bind("<<TreeviewSelect>>", self.show_details)
+            table.bind("<Double-1>", self.open_selected)
+
+            self.tabs[name] = SearchTab(name, frame, table, message)
+            self.show_message(name, "Type a topic and press Search.")
+
+        self.notebook.bind("<<NotebookTabChanged>>", self.on_tab_changed)
 
     def build_details(self):
-        frame = ttk.Frame(self.paned, padding=(0, 8, 0, 0))
+        frame = ttk.Frame(self.paned, padding=(0, 10, 0, 0))
         self.paned.add(frame, weight=2)
 
-        self.detail_title = ttk.Label(frame, style="Title.TLabel", justify="left")
+        # Preview picture on the left (a Label can show an image).
+        self.preview = ttk.Label(frame, style="Preview.TLabel", width=34)
+        self.preview.pack(side="left", fill="y", padx=(0, 14))
+
+        info = ttk.Frame(frame)
+        info.pack(side="left", fill="both", expand=True)
+        self.detail_title = ttk.Label(info, style="Title.TLabel", justify="left")
         self.detail_title.pack(fill="x")
-
-        self.detail_url = ttk.Label(frame, style="Link.TLabel", cursor="hand2")
-        self.detail_url.pack(fill="x", pady=(2, 4))
+        self.detail_url = ttk.Label(info, style="Link.TLabel", cursor="hand2")
+        self.detail_url.pack(fill="x", pady=(2, 0))
         self.detail_url.bind("<Button-1>", lambda event: self.open_url(self.detail_url.cget("text")))
+        self.detail_image_link = ttk.Label(info, style="Link.TLabel", cursor="hand2",
+                                           text="Open full-size image")
+        self.detail_image_link.bind("<Button-1>", self.open_full_image)
+        self.detail_meta = ttk.Label(info, style="Muted.TLabel", justify="left")
+        self.detail_meta.pack(fill="x", pady=(4, 6))
 
-        # Keep long titles wrapped to the width of the pane.
-        frame.bind("<Configure>", lambda event: self.detail_title.configure(wraplength=event.width - 10))
+        # Keep long titles and details wrapped to the width of the pane.
+        info.bind("<Configure>", lambda event: (
+            self.detail_title.configure(wraplength=event.width - 10),
+            self.detail_meta.configure(wraplength=event.width - 10)))
 
-        self.summary_text = tk.Text(frame, height=4, wrap="word", relief="flat", font=FONT,
+        self.summary_text = tk.Text(info, height=5, wrap="word", relief="flat", font=FONT,
                                     background=PANEL_COLOR, foreground=TEXT_COLOR,
                                     padx=8, pady=6, highlightthickness=0)
-        self.summary_text.pack(fill="x")
+        self.summary_text.pack(fill="both", expand=True)
         self.summary_text.configure(state="disabled")
-
-        self.links_label = ttk.Label(frame)
-        self.links_label.pack(fill="x", pady=(6, 2))
-
-        links_frame = ttk.Frame(frame)
-        links_frame.pack(fill="both", expand=True)
-        self.links_list = tk.Listbox(links_frame, height=6, activestyle="none", font=FONT,
-                                     background=PANEL_COLOR, foreground=LINK_COLOR,
-                                     selectbackground=ACCENT_COLOR, selectforeground="white",
-                                     relief="flat", highlightthickness=0, borderwidth=0)
-        links_scroll = ttk.Scrollbar(links_frame, orient="vertical", command=self.links_list.yview)
-        self.links_list.configure(yscrollcommand=links_scroll.set)
-        links_scroll.pack(side="right", fill="y")
-        self.links_list.pack(side="left", fill="both", expand=True)
-        self.links_list.bind("<Double-1>", self.open_link)
 
         self.clear_details()
 
-    # ----- Running a crawl -----------------------------------------------------
+    # ----- Searching -----------------------------------------------------------
 
-    def start_crawl(self, event=None):
-        if self.worker is not None and self.worker.is_alive():
-            return  # a crawl is already running
+    def current_tab(self):
+        return self.notebook.tab(self.notebook.select(), "text").split(" (")[0]
 
+    def start_search(self, event=None):
         topic = self.topic_var.get().strip()
         if not topic:
             messagebox.showinfo(APP_NAME, "Type a topic to search for.", parent=self.root)
             return
 
-        self.topic = topic
-        self.max_pages = int(self.pages_var.get())
-        depth = int(self.depth_var.get())
-        language = LANGUAGES[self.language_var.get()]
-        per_site = self.per_site_var.get()
-        max_per_site = None if per_site == "No limit" else int(per_site)
-        min_relevance = RELEVANCE_LEVELS[self.relevance_var.get()]
+        # Where the Web tab searches: (kind, website), like ("site", "realpython.com").
+        place_kind = PLACES[self.place_var.get()]
+        domain = ""
+        if place_kind == "site":
+            domain = clean_domain(self.site_var.get())
+            if not domain:
+                messagebox.showinfo(APP_NAME, "Type the website to search in, like realpython.com.",
+                                    parent=self.root)
+                self.site_entry.focus_set()
+                return
+            self.site_var.set(domain)   # show the cleaned-up address
 
-        self.results.clear()
-        self.refresh_table()
-        self.stop_event.clear()
-        self.set_running(True)
-        self.status_var.set(f"Searching for '{topic}'...")
-        self.last_status = ""
+        # The search settings, kept together. Results are only shown if they match.
+        self.search = (topic, LANGUAGES[self.language_var.get()], int(self.count_var.get()),
+                       TIME_LIMITS[self.time_var.get()], (place_kind, domain))
+        self.pending.clear()
+        for name, tab in self.tabs.items():
+            tab.results = []
+            tab.searched = None
+            tab.next_cursor = None
+            tab.source = ""
+            tab.table.delete(*tab.table.get_children())
+            self.notebook.tab(tab.frame, text=name)
+            self.show_message(name, "Open this tab to search it.")
+        self.clear_details()
+        self.request_search(self.current_tab())
 
+    def on_tab_changed(self, event=None):
+        self.clear_details()
+        name = self.current_tab()
+        if self.search is not None and self.tabs[name].searched != self.search:
+            self.request_search(name)
+        self.update_status()
+
+    def is_busy(self, name):
+        """True while a tab has a search waiting or running."""
+        return self.running == name or any(waiting == name for waiting, _more in self.pending)
+
+    def request_search(self, name, more=False):
+        """Queue a search for a tab (it runs when no other search is running).
+
+        more=True asks for the next page of results ("Load more") instead of the first.
+        """
+        if self.is_busy(name):
+            return
+        self.pending.append((name, more))
+        if not more:
+            self.show_message(name, f"Searching {name.lower()} for \"{self.search[0]}\"...")
+        self.update_status()
+        self.run_next_search()
+
+    def load_more(self):
+        name = self.current_tab()
+        tab = self.tabs[name]
+        if tab.next_cursor is not None:
+            tab.extra_pages = 0   # see show_results: pages fetched automatically for this press
+            self.request_search(name, more=True)
+
+    def run_next_search(self):
+        """Start the next waiting search, unless one is already running."""
+        if self.running is not None or not self.pending:
+            return
+        name, more = self.pending.pop(0)
+        cursor = self.tabs[name].next_cursor if more else None
+        self.running = name
         # daemon=True: the thread won't keep the program alive after the window closes.
-        self.worker = threading.Thread(
-            target=self.run_crawl,
-            args=(topic, depth, self.max_pages, language, max_per_site, min_relevance),
-            daemon=True)
+        # The thread gets a copy of the keys, so changing Settings mid-search is safe.
+        self.worker = threading.Thread(target=self.run_search, daemon=True,
+                                       args=(name, self.search, cursor, dict(self.keys)))
         self.worker.start()
+        self.update_status()
 
-    def run_crawl(self, topic, depth, max_pages, language, max_per_site, min_relevance):
-        """Runs in the background thread. Never touch widgets here: use the queue."""
+    def run_search(self, name, search, cursor, keys):
+        """Runs in a background thread. Never touch widgets here: use the queue."""
+        topic, language, count, timelimit, place = search
+        # "Search in" only applies to the Web tab.
+        extra = {"place": place if place[0] else None} if name == "Web" else {}
         try:
-            crawl(topic, max_depth=depth, max_pages=max_pages, language=language,
-                  max_per_site=max_per_site, min_relevance=min_relevance,
-                  on_result=lambda result: self.messages.put(("result", result)),
-                  on_status=lambda message: self.messages.put(("status", message)),
-                  stop_event=self.stop_event)
+            results, next_cursor, source = SEARCHES[name](
+                topic, language=language, max_results=count, timelimit=timelimit,
+                cursor=cursor, keys=keys, **extra)
+            self.messages.put(("results", name, search, {
+                "results": results, "next": next_cursor, "source": source,
+                "more": cursor is not None}))
+        except SearchError as e:
+            self.messages.put(("error", name, search, {"text": str(e), "more": cursor is not None}))
         except Exception as e:
-            self.messages.put(("error", str(e)))
+            self.messages.put(("error", name, search, {"text": f"Something went wrong: {e}",
+                                                       "more": cursor is not None}))
         finally:
-            self.messages.put(("done", None))
+            self.messages.put(("done", None, None, None))
 
     def poll_messages(self):
-        """Runs on the main thread every POLL_MS: handle everything the crawl sent."""
+        """Runs on the main thread every POLL_MS: handle what the background threads sent."""
         try:
             while True:
-                kind, data = self.messages.get_nowait()
-                if kind == "result":
-                    self.add_result(data)
-                elif kind == "status":
-                    self.status_var.set(data)
-                    self.last_status = data   # the crawl's final message is shown when it ends
+                kind, name, search, data = self.messages.get_nowait()
+                if kind == "done":
+                    self.running = None
+                    self.run_next_search()
+                    self.update_status()
+                elif kind == "preview":
+                    self.preview_loaded(name, data)
+                elif kind == "keytest":
+                    self.show_key_test(data)
+                elif search != self.search:
+                    continue   # results for an older search: ignore them
+                elif kind == "results":
+                    self.show_results(name, data)
                 elif kind == "error":
-                    messagebox.showerror(APP_NAME, f"The crawl stopped with an error:\n\n{data}",
-                                         parent=self.root)
-                elif kind == "done":
-                    self.finish_crawl()
+                    if data["more"]:
+                        # Loading more failed: keep what's shown and say why.
+                        messagebox.showwarning(APP_NAME, data["text"], parent=self.root)
+                    else:
+                        self.tabs[name].searched = None   # opening the tab again retries
+                        self.show_message(name, data["text"])
+                    self.update_status()
         except queue.Empty:
             pass
         self.root.after(POLL_MS, self.poll_messages)
 
-    def stop_crawl(self):
-        self.stop_event.set()
-        self.stop_button.state(["disabled"])
-        self.status_var.set("Stopping...")
-
-    def finish_crawl(self):
-        self.set_running(False)
-        found = len(self.results)
-        # The crawl's own last message says how many were collected and skipped.
-        if self.last_status:
-            self.status_var.set(self.last_status)
+    def show_results(self, name, data):
+        tab = self.tabs[name]
+        added = 0
+        if data["more"]:
+            # Add the new page, skipping anything already shown.
+            seen = {result["url"] for result in tab.results}
+            new = [result for result in data["results"] if result["url"] not in seen]
+            tab.results += new
+            added = len(new)
         else:
-            self.status_var.set(f"Done. {found} resources collected.")
-        if not self.stop_event.is_set():
-            if found == 0:
-                messagebox.showwarning(
-                    APP_NAME,
-                    "Nothing was found.\n\nThe search may have returned no results. Search "
-                    "engines sometimes limit automated searches, so wait a minute and try "
-                    "again, or try a different topic.",
-                    parent=self.root)
+            tab.results = data["results"]
+            tab.source = data["source"]
+        tab.searched = self.search
+        tab.next_cursor = data["next"]
 
-    def set_running(self, running):
-        """Enable or disable controls while a crawl is running."""
-        if running:
-            self.search_button.state(["disabled"])
-            self.topic_entry.state(["disabled"])
-            self.export_button.state(["disabled"])
-            self.stop_button.state(["!disabled"])
+        # The free engines' next page often repeats the last one. If a Load more brought
+        # back almost nothing new, quietly fetch up to 2 more pages.
+        if (data["more"] and added < 5 and tab.next_cursor is not None
+                and tab.extra_pages < MAX_EXTRA_PAGES):
+            tab.extra_pages += 1
+            self.pending.append((name, True))   # runs as soon as this search finishes
+        self.notebook.tab(tab.frame, text=f"{name} ({len(tab.results)})")
+        if tab.results:
+            self.hide_message(name)
+            self.refresh_table(name)
         else:
-            self.search_button.state(["!disabled"])
-            self.topic_entry.state(["!disabled"])
-            self.stop_button.state(["disabled"])
-            if self.results:
-                self.export_button.state(["!disabled"])
+            self.show_message(name, "Nothing found. Try different words, a different "
+                                    "language, or a longer time range.")
+        self.update_status()
 
-    # ----- Results table -------------------------------------------------------
-
-    def add_result(self, result):
-        self.results.append(result)
-        if self.matches_filter(result):
-            if self.sort_column is None:
-                self.insert_row(len(self.results) - 1, result)
+    def update_status(self):
+        """Update the status bar and the Load more button for the tab you're on."""
+        name = self.current_tab()
+        tab = self.tabs[name]
+        busy = self.is_busy(name)
+        if self.search is None:
+            text = "Type a topic and press Search."
+        elif busy and tab.searched == self.search:
+            text = f"Loading more {name.lower()} results..."
+        elif busy:
+            text = f"Searching {name.lower()} for \"{self.search[0]}\"..."
+        elif tab.searched == self.search:
+            # For the Web tab, also say where it searched ("in Forums and Q&A").
+            place_kind, domain = self.search[4]
+            where = ""
+            if name == "Web" and place_kind:
+                where = " in " + (domain if place_kind == "site" else
+                                  next(label for label, kind in PLACES.items() if kind == place_kind))
+            if where == " in Wikipedia" and tab.source == "Wikipedia":
+                where, source = "", "Wikipedia"   # avoid "in Wikipedia from Wikipedia"
             else:
-                self.refresh_table()   # sorted: rebuild so the new row lands in its place
-        self.update_count()
-        self.status_var.set(f"Crawling... {len(self.results)} of {self.max_pages} collected")
+                source = tab.source
+            text = (f"{name}: {len(tab.results)} results for \"{self.search[0]}\"{where} "
+                    f"from {source}.")
+            if tab.next_cursor is not None:
+                text += " Press Load more for more."
+        else:
+            text = f"{name}: no results. Press Search to try again."
+        self.status_var.set(text)
 
-    def matches_filter(self, result):
-        choice = self.filter_var.get()
-        return choice == "All" or result["type"] == choice
+        if tab.next_cursor is not None and not busy and tab.searched == self.search:
+            self.more_button.state(["!disabled"])
+        else:
+            self.more_button.state(["disabled"])
 
-    def insert_row(self, index, result):
-        title = result["title"]
-        tags = ()
-        if result["source"] == "search":
-            title += "  (from search)"
-            tags = ("search",)
-        site = urlsplit(result["url"]).netloc.removeprefix("www.")
-        # The row's id is the result's position in self.results, so we can look it up later.
-        language = result["language"].upper() or "?"   # "?" = the page doesn't say
-        score = f"{round(result['relevance'] * 100)}%"
-        self.table.insert("", "end", iid=str(index), tags=tags,
-                          values=(result["type"], language, score, title, site, result["depth"]))
+    # ----- Tables --------------------------------------------------------------
 
-    def refresh_table(self):
-        """Rebuild the table from self.results, applying the type filter and sort order.
+    def show_message(self, name, text):
+        """Hide a tab's table and show a message in its place."""
+        tab = self.tabs[name]
+        tab.message.configure(text=text)
+        tab.message.pack(side="top", fill="x", before=tab.table)
 
-        The selected row stays selected if it's still shown.
-        """
-        selection = self.table.selection()
-        self.table.delete(*self.table.get_children())
+    def hide_message(self, name):
+        self.tabs[name].message.pack_forget()
 
-        rows = [(index, result) for index, result in enumerate(self.results)
-                if self.matches_filter(result)]
-        if self.sort_column is not None:
-            rows.sort(key=lambda row: self.sort_key(row[1]), reverse=self.sort_descending)
+    def refresh_table(self, name):
+        """Fill a tab's table from its results, in the current sort order."""
+        tab = self.tabs[name]
+        tab.table.delete(*tab.table.get_children())
+        rows = list(enumerate(tab.results))
+        if tab.sort_column is not None:
+            rows.sort(key=lambda row: sort_value(field(row[1], tab.sort_column)),
+                      reverse=tab.sort_descending)
+        keys = [column[0] for column in TAB_COLUMNS[name]]
         for index, result in rows:
-            self.insert_row(index, result)
+            # The row's id is the result's position in tab.results, to look it up later.
+            tab.table.insert("", "end", iid=str(index),
+                             values=[field(result, key) for key in keys])
 
-        self.update_count()
-        if selection and self.table.exists(selection[0]):
-            self.table.selection_set(selection[0])
+    def sort_by(self, name, key):
+        """Sort a tab by a column; clicking the same heading again reverses the order."""
+        tab = self.tabs[name]
+        if tab.sort_column == key:
+            tab.sort_descending = not tab.sort_descending
         else:
-            self.clear_details()
-
-    def sort_key(self, result):
-        """The value to sort a result by, for the current sort column."""
-        keys = {
-            "type": result["type"],
-            "lang": result["language"],
-            "score": result["relevance"],
-            "title": result["title"].lower(),
-            "site": urlsplit(result["url"]).netloc.removeprefix("www."),
-            "depth": result["depth"],
-        }
-        return keys[self.sort_column]
-
-    def sort_by(self, column):
-        """Sort the table by a column; clicking the same heading again reverses the order."""
-        if self.sort_column == column:
-            self.sort_descending = not self.sort_descending
-        else:
-            self.sort_column = column
-            # Best scores first; everything else A to Z / smallest first.
-            self.sort_descending = column == "score"
+            tab.sort_column = key
+            # Numbers people want biggest first; text A to Z.
+            tab.sort_descending = key in ("Views", "date")
 
         # Show an arrow on the sorted column's heading.
-        for name, heading, _width, _stretch in COLUMNS:
-            if name == column:
-                heading += " ▼" if self.sort_descending else " ▲"
-            self.table.heading(name, text=heading)
-        self.refresh_table()
-
-    def update_count(self):
-        total = len(self.results)
-        shown = len(self.table.get_children())
-        self.count_var.set(f"{shown} shown of {total}" if total else "")
+        for column_key, heading, _width, _stretch in TAB_COLUMNS[name]:
+            if column_key == key:
+                heading += " ▼" if tab.sort_descending else " ▲"
+            tab.table.heading(column_key, text=heading)
+        self.refresh_table(name)
 
     def selected_result(self):
-        selection = self.table.selection()
+        tab = self.tabs[self.current_tab()]
+        selection = tab.table.selection()
         if not selection:
             return None
-        return self.results[int(selection[0])]
+        return tab.results[int(selection[0])]
 
     # ----- Details pane --------------------------------------------------------
 
     def clear_details(self):
-        self.detail_title.configure(text="Select a result to see its details.")
+        self.detail_title.configure(text="Select a result to see it here.")
         self.detail_url.configure(text="")
+        self.detail_meta.configure(text="")
+        self.detail_image_link.pack_forget()
         self.set_summary("")
-        self.links_list.delete(0, "end")
-        self.links_label.configure(text="Links on this page:")
+        self.preview_photo = None
+        self.preview.configure(image="", text="")
 
     def set_summary(self, text):
         # A disabled Text widget can't be edited, so enable it just long enough to change it.
@@ -603,16 +720,73 @@ class RabbitHoleApp:
             return
         self.detail_title.configure(text=result["title"])
         self.detail_url.configure(text=result["url"])
-        self.set_summary(result["summary"])
 
-        self.links_list.delete(0, "end")
-        for link in result["links"]:
-            self.links_list.insert("end", link)
-        count = len(result["links"])
-        if count:
-            self.links_label.configure(text=f"Links on this page ({count}), double-click to open:")
+        # One line of facts: "Channel · 2026-09-05 · Length: 12:09 · Views: 1,234".
+        facts = [result["source"], result["date"]]
+        facts += [f"{key}: {value}" for key, value in result["details"].items()
+                  if value and key != "Image"]
+        self.detail_meta.configure(text="  ·  ".join(fact for fact in facts if fact))
+
+        if result["kind"] == "Image" and result["details"].get("Image"):
+            self.detail_image_link.pack(fill="x", after=self.detail_url)
         else:
-            self.links_label.configure(text="Links on this page: none collected")
+            self.detail_image_link.pack_forget()
+
+        self.set_summary(result["summary"] or "No summary.")
+        self.show_preview(result["thumbnail"])
+
+    # ----- Preview pictures ----------------------------------------------------
+
+    def show_preview(self, url):
+        self.preview_photo = None
+        if not url:
+            self.preview.configure(image="", text="No preview")
+        elif url in self.previews:
+            self.display_preview(url)
+        else:
+            self.preview.configure(image="", text="Loading preview...")
+            if url not in self.loading_previews:
+                self.loading_previews.add(url)
+                threading.Thread(target=self.download_preview, args=(url,), daemon=True).start()
+
+    def download_preview(self, url):
+        """Runs in a background thread: download a picture and send its bytes to the window."""
+        try:
+            response = requests.get(url, headers=HEADERS, timeout=10)
+            response.raise_for_status()
+            data = response.content
+        except requests.RequestException:
+            data = None
+        self.messages.put(("preview", url, None, data))
+
+    def preview_loaded(self, url, data):
+        """Main thread: turn downloaded bytes into a picture, then show it if still selected."""
+        self.loading_previews.discard(url)
+        photo = None
+        if data:
+            try:
+                picture = Image.open(io.BytesIO(data))
+                picture.thumbnail(IMAGE_PREVIEW_SIZE)   # shrink, keeping its shape
+                photo = picture
+            except Exception:
+                photo = None   # not a picture Pillow can read
+        self.previews[url] = photo
+        selected = self.selected_result()
+        if selected is not None and selected["thumbnail"] == url:
+            self.display_preview(url)
+
+    def display_preview(self, url):
+        picture = self.previews.get(url)
+        if picture is None:
+            self.preview.configure(image="", text="No preview")
+            return
+        result = self.selected_result()
+        size = IMAGE_PREVIEW_SIZE if result and result["kind"] == "Image" else PREVIEW_SIZE
+        shown = picture.copy()
+        shown.thumbnail(size)
+        # Tk forgets a picture as soon as Python does, so keep a reference to it.
+        self.preview_photo = ImageTk.PhotoImage(shown)
+        self.preview.configure(image=self.preview_photo, text="")
 
     # ----- Opening links -------------------------------------------------------
 
@@ -625,26 +799,29 @@ class RabbitHoleApp:
         if result is not None:
             self.open_url(result["url"])
 
-    def open_link(self, event=None):
-        selection = self.links_list.curselection()
-        if selection:
-            self.open_url(self.links_list.get(selection[0]))
+    def open_full_image(self, event=None):
+        result = self.selected_result()
+        if result is not None:
+            self.open_url(result["details"].get("Image", ""))
 
     # ----- Export --------------------------------------------------------------
 
     def export(self):
-        """Save the results currently shown in the table as CSV or Markdown."""
-        rows = [self.results[int(row_id)] for row_id in self.table.get_children()]
+        """Save the current tab's results as CSV or Markdown."""
+        name = self.current_tab()
+        tab = self.tabs[name]
+        rows = [tab.results[int(row_id)] for row_id in tab.table.get_children()]
         if not rows:
-            messagebox.showinfo(APP_NAME, "There are no results to export.", parent=self.root)
+            messagebox.showinfo(APP_NAME, f"There are no {name.lower()} results to export.",
+                                parent=self.root)
             return
 
         # Windows file names can't contain \ / : * ? " < > |
-        safe_topic = re.sub(r'[\\/:*?"<>|]', "", self.topic).strip() or "results"
+        safe_topic = re.sub(r'[\\/:*?"<>|]', "", self.search[0]).strip() or "results"
         path = filedialog.asksaveasfilename(
             parent=self.root,
-            title="Export results",
-            initialfile=f"Rabbit Hole - {safe_topic}.csv",
+            title=f"Export {name.lower()} results",
+            initialfile=f"Rabbit Hole - {safe_topic} - {name}.csv",
             defaultextension=".csv",
             filetypes=[("CSV spreadsheet", "*.csv"), ("Markdown", "*.md")],
         )
@@ -653,33 +830,34 @@ class RabbitHoleApp:
 
         try:
             if path.lower().endswith(".md"):
-                self.write_markdown(path, rows)
+                self.write_markdown(path, name, rows)
             else:
                 self.write_csv(path, rows)
         except OSError as e:
             messagebox.showerror(APP_NAME, f"Couldn't save the file:\n\n{e}", parent=self.root)
             return
-        self.status_var.set(f"Exported {len(rows)} results to {path}")
+        self.status_var.set(f"Exported {len(rows)} {name.lower()} results to {path}")
 
     def write_csv(self, path, rows):
+        # One column per detail that any row has (Length, Views, Pages...).
+        detail_keys = list(dict.fromkeys(key for result in rows for key in result["details"]))
         # utf-8-sig adds a marker so Excel shows characters like — and ™ correctly.
         with open(path, "w", newline="", encoding="utf-8-sig") as file:
             writer = csv.writer(file)
-            writer.writerow(["Type", "Language", "Relevance", "Title", "URL", "Summary",
-                             "Depth", "Source"])
+            writer.writerow(["Type", "Title", "URL", "Source", "Date", "Summary"] + detail_keys)
             for result in rows:
-                writer.writerow([result["type"], result["language"],
-                                 f"{round(result['relevance'] * 100)}%", result["title"],
-                                 result["url"], result["summary"], result["depth"],
-                                 result["source"]])
+                writer.writerow([result["kind"], result["title"], result["url"], result["source"],
+                                 result["date"], result["summary"]]
+                                + [result["details"].get(key, "") for key in detail_keys])
 
-    def write_markdown(self, path, rows):
-        lines = [f"# Rabbit Hole: {self.topic}", ""]
+    def write_markdown(self, path, name, rows):
+        lines = [f"# Rabbit Hole: {self.search[0]} ({name})", ""]
         for result in rows:
             # Escape square brackets so titles don't break the [text](url) link syntax.
             title = result["title"].replace("[", "\\[").replace("]", "\\]")
-            lines.append(f"- **{result['type']}**: [{title}](<{result['url']}>)")
-            if result["summary"] and result["summary"] != "No summary":
+            facts = "  ·  ".join(fact for fact in (result["source"], result["date"]) if fact)
+            lines.append(f"- [{title}](<{result['url']}>)" + (f"  ·  {facts}" if facts else ""))
+            if result["summary"]:
                 lines.append(f"  {result['summary']}")
         with open(path, "w", encoding="utf-8") as file:
             file.write("\n".join(lines) + "\n")
@@ -731,11 +909,116 @@ class RabbitHoleApp:
         window.bind("<Escape>", lambda event: window.destroy())
         window.focus_set()
 
-    # ----- Closing -------------------------------------------------------------
+    # ----- Settings (API keys) -------------------------------------------------
 
-    def on_close(self):
-        self.stop_event.set()   # tell a running crawl to stop
-        self.root.destroy()
+    def open_settings(self):
+        """Show the Settings window, where the API keys are entered, tested and saved."""
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self.settings_window.lift()
+            self.settings_window.focus_set()
+            return
+
+        window = tk.Toplevel(self.root)
+        self.settings_window = window
+        window.title(f"{APP_NAME} - Settings")
+        window.configure(bg=BG_COLOR)
+        window.geometry(f"640x470+{self.root.winfo_rootx() + 80}+{self.root.winfo_rooty() + 60}")
+        window.resizable(False, False)
+        window.transient(self.root)   # stays on top of the main window
+        try:
+            window.iconbitmap(resource_path(ICON_FILE))
+        except tk.TclError:
+            pass
+
+        frame = ttk.Frame(window, padding=(20, 16))
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="API keys (optional)", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(frame, style="Muted.TLabel", wraplength=590, justify="left", text=(
+            "Without keys, Rabbit Hole uses free search engines, which limit how many searches "
+            "you can make. With keys, results are more complete and dependable. Both keys "
+            "are free to get.")).pack(anchor="w", pady=(4, 12))
+
+        self.brave_var = tk.StringVar(value=self.keys.get("brave_api_key", ""))
+        self.youtube_var = tk.StringVar(value=self.keys.get("youtube_api_key", ""))
+        key_entries = [
+            self.add_key_field(frame, "Brave Search API key (Web, News, Images and Videos)",
+                               self.brave_var, "Get a Brave Search API key", BRAVE_KEY_URL),
+            self.add_key_field(frame, "YouTube Data API key (Videos)",
+                               self.youtube_var, "Get a YouTube Data API key", YOUTUBE_KEY_URL),
+        ]
+
+        # Keys show as dots unless "Show keys" is ticked.
+        show_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(frame, text="Show keys", variable=show_var, command=lambda: [
+            entry.configure(show="" if show_var.get() else "•") for entry in key_entries
+        ]).pack(anchor="w", pady=(2, 8))
+
+        self.key_test_var = tk.StringVar()
+        ttk.Label(frame, textvariable=self.key_test_var, wraplength=590,
+                  justify="left").pack(anchor="w", fill="x")
+        ttk.Label(frame, style="Muted.TLabel", wraplength=590, justify="left",
+                  text=f"Keys are saved on this PC only, in {SETTINGS_FILE} "
+                       "(not in the project folder, so they never go to GitHub)."
+                  ).pack(anchor="w", pady=(8, 0))
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(side="bottom", fill="x", pady=(12, 0))
+        ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", command=self.save_keys).pack(side="right", padx=(0, 6))
+        self.test_button = ttk.Button(buttons, text="Test keys", command=self.test_keys)
+        self.test_button.pack(side="left")
+
+        window.bind("<Escape>", lambda event: window.destroy())
+        key_entries[0].focus_set()
+
+    def add_key_field(self, parent, label, variable, link_text, link_url):
+        """Add a labeled key box with a "get a key" link under it; return the box."""
+        ttk.Label(parent, text=label).pack(anchor="w")
+        entry = ttk.Entry(parent, textvariable=variable, show="•", width=70)
+        entry.pack(anchor="w", fill="x", pady=(2, 2))
+        link = ttk.Label(parent, text=link_text + " (free)", style="Link.TLabel", cursor="hand2")
+        link.pack(anchor="w", pady=(0, 10))
+        link.bind("<Button-1>", lambda event: webbrowser.open(link_url))
+        return entry
+
+    def test_keys(self):
+        """Check the keys typed in the Settings window (in a background thread)."""
+        brave, youtube = self.brave_var.get().strip(), self.youtube_var.get().strip()
+        if not brave and not youtube:
+            self.key_test_var.set("Type a key first.")
+            return
+        self.key_test_var.set("Testing...")
+        self.test_button.state(["disabled"])
+
+        def run():
+            lines = []
+            if brave:
+                lines.append(test_brave_key(brave))
+            if youtube:
+                lines.append(test_youtube_key(youtube))
+            self.messages.put(("keytest", None, None, lines))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def show_key_test(self, lines):
+        """Main thread: show the key test results (✔ works, ✘ doesn't)."""
+        if self.settings_window is None or not self.settings_window.winfo_exists():
+            return
+        self.test_button.state(["!disabled"])
+        self.key_test_var.set("\n".join(("✔ " if works else "✘ ") + text for works, text in lines))
+
+    def save_keys(self):
+        """Save the keys; the next search uses them."""
+        self.keys = {"brave_api_key": self.brave_var.get().strip(),
+                     "youtube_api_key": self.youtube_var.get().strip()}
+        try:
+            save_settings(self.keys)
+        except OSError as e:
+            messagebox.showerror(APP_NAME, f"Couldn't save the settings:\n\n{e}",
+                                 parent=self.settings_window)
+            return
+        self.settings_window.destroy()
+        self.status_var.set("Settings saved. Press Search to use them.")
 
 
 def main():

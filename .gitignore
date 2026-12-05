@@ -9,3 +9,6 @@ __pycache__/
 build/
 dist/
 *.spec
+
+# API keys (Rabbit Hole saves them in %APPDATA%, but never commit a stray copy)
+settings.json
