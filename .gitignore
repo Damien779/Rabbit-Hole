@@ -4,3 +4,8 @@
 # Python bytecode cache
 __pycache__/
 *.pyc
+
+# PyInstaller output (rebuild with: .\build.ps1)
+build/
+dist/
+*.spec

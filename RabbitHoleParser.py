@@ -9,9 +9,34 @@ from RabbitHoleFetcher import fetch_page
 # Links ending in these aren't resources (robots.txt, sitemaps, stylesheets, scripts).
 SKIP_ENDINGS = ("robots.txt", ".xml", ".css", ".js")
 
+# Longest summary to keep when it comes from the page's first paragraph.
+MAX_SUMMARY = 300
+
+
+def find_summary(soup):
+    """Return the best short description of a page.
+
+    Tries the meta description, then the Open Graph description (used for
+    link previews on social media), then the first real paragraph of text.
+    """
+    for attrs in ({"name": "description"}, {"property": "og:description"}):
+        meta = soup.find("meta", attrs=attrs)
+        if meta is not None and meta.get("content"):
+            return " ".join(meta.get("content").split())
+
+    for paragraph in soup.find_all("p"):
+        # split()/join collapses runs of spaces and line breaks into single spaces.
+        text = " ".join(paragraph.get_text(" ").split())
+        if len(text) >= 40:  # skip tiny paragraphs like "Share" or "Menu"
+            if len(text) > MAX_SUMMARY:
+                text = text[:MAX_SUMMARY - 3].rstrip() + "..."
+            return text
+
+    return "No summary"
+
 
 def parse_page(html, base_url):
-    """Extract a page title, meta-description summary, and absolute link URLs.
+    """Extract a page title, summary, and absolute link URLs.
 
     Args:
         html: The page body (raw bytes, so BeautifulSoup can detect the charset).
@@ -24,18 +49,13 @@ def parse_page(html, base_url):
     soup = BeautifulSoup(html, "html.parser")
 
     # Use the document title when available; get_text() never returns None,
-    # and strip() removes the line breaks and indentation some pages add.
-    if soup.title is not None:
-        title = soup.title.get_text().strip()
+    # and split()/join removes the line breaks and indentation some pages add.
+    if soup.title is not None and soup.title.get_text().strip():
+        title = " ".join(soup.title.get_text().split())
     else:
         title = "No title"
 
-    # Use the meta description as the summary, if the page has one with content.
-    meta = soup.find("meta", attrs={"name": "description"})
-    if meta is not None and meta.get("content"):
-        summary = meta.get("content").strip()
-    else:
-        summary = "No summary"
+    summary = find_summary(soup)
 
     # Collect every valid anchor href and convert each one to an absolute URL.
     links = []
@@ -66,5 +86,7 @@ if __name__ == "__main__":
     response = fetch_page("https://www.python.org")
     if response is not None:
         title, summary, links = parse_page(response.content, "https://www.python.org")
+        print("Title:", title)
+        print("Summary:", summary)
         print("Links found:", len(links))
         print(links[:5])  # Limit sample output to the first five discovered links.

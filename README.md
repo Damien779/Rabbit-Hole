@@ -1,8 +1,21 @@
 # Rabbit Hole
 
-A Python web crawler that finds learning resources on any topic. Type a topic, and Rabbit Hole searches the web, visits the results, follows their links one level deep, and collects each page's **title**, **URL**, **summary** and **links**.
+A Python desktop app that finds learning resources on any topic. Type a topic, and Rabbit Hole searches the web, visits the results, follows their links one level deep, and collects each resource's **type**, **title**, **URL**, **summary** and **links**: web pages, PDFs and videos.
 
-> **Status:** in progress. The crawler works from the command line; the tkinter GUI is next.
+## Features
+
+- **Topic search:** gets starting points from DuckDuckGo.
+- **Breadth-first crawl:** visits every search result before any of the links found on them, with adjustable **depth** (0–2) and **max results** (10–100).
+- **Resource types:** web pages, **PDFs** and **videos** (YouTube, Vimeo, Dailymotion or direct video files). PDFs and video files are recorded without being downloaded.
+- **Results table:** filter by type, and double-click a row to open it in your browser.
+- **Details pane:** the title, a clickable URL, the summary and every link found on the page (double-click a link to open it).
+- **Export:** save the results as a **CSV** spreadsheet or a **Markdown** list.
+- **Instructions** button: a built-in guide to every feature.
+- **Red and black theme** with a matching rabbit-hole icon.
+- **Responsive:** the crawl runs in a background thread, so the window never freezes, and **Stop** ends a crawl early.
+- **Polite:** respects each site's `robots.txt`, waits 1 second between requests, and identifies itself with a `User-Agent` that links to this repo.
+- **Blocked sites:** if a search result can't be fetched (blocked, disallowed or down), it's kept using the search engine's title and snippet, marked *(from search)*.
+- **Clean data:** removes `#fragments`, duplicates, non-web links and non-resource files (`robots.txt`, `.xml`, `.css`, `.js`); decodes each page with its own charset; trims titles; falls back to the Open Graph description or first paragraph when a page has no meta description.
 
 ## How it works
 
@@ -11,26 +24,23 @@ topic ──► search_topic() ──► seed URLs (depth 0)
                                  │
                  ┌───────────────┘
                  ▼
-             fetch_page() ──► parse_page() ──► title / url / summary / links
-                                   │
-                                   └──► links found (depth 1) ──► back into the queue
+     robots.txt ok? ──► fetch_page() ──► PDF / video file ──► record it
+                                     └─► HTML ──► parse_page() ──► title / summary / links
+                                                       │
+                                                       └──► links (depth 1) ──► back into the queue
 ```
-
-- **Breadth-first crawl:** every search result is visited before any of the links found on them.
-- **Limits:** `max_depth` (default 1) and `max_pages` (default 30) keep the crawl small.
-- **Polite:** waits 1 second between requests and identifies itself with a `User-Agent`.
-- **Blocked sites:** if a search result refuses the crawler (for example, HTTP 403), Rabbit Hole keeps it and uses the title and snippet from the search engine instead.
-- **Clean links:** removes `#fragments`, duplicates, non-web links (`mailto:`, `javascript:`) and non-resource files (`robots.txt`, `.xml`, `.css`, `.js`).
-- **Correct text:** passes raw bytes to BeautifulSoup so pages are decoded with their own charset.
 
 ## Project structure
 
 | File | Purpose |
 |---|---|
-| `RabbitHoleSearch.py` | `search_topic(topic, max_results=10)`: gets search results from DuckDuckGo |
-| `RabbitHoleFetcher.py` | `fetch_page(url)`: downloads a page; returns the response or `None` |
+| `RabbitHole.py` | **The app.** tkinter window: search bar, results table, details pane, export |
+| `RabbitHoleCrawler.py` | `crawl(topic, max_depth, max_pages, ...)`: runs the crawl and reports each result |
+| `RabbitHoleSearch.py` | `search_topic(topic)`: gets search results from DuckDuckGo |
+| `RabbitHoleFetcher.py` | `fetch_page(url)`: checks `robots.txt` and downloads a page; returns the response or `None` |
 | `RabbitHoleParser.py` | `parse_page(html, base_url)`: returns the title, summary and cleaned links |
-| `RabbitHoleCrawler.py` | `crawl(topic, max_depth=1, max_pages=30)`: runs the whole crawl and returns a list of results |
+| `build.ps1` | Builds `dist\Rabbit Hole.exe` with PyInstaller |
+| `rabbit_hole.ico`, `version_info.txt` | The app icon and the .exe's version details |
 
 ## Setup (Windows)
 
@@ -51,23 +61,45 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 ## Usage
 
 ```powershell
-python RabbitHoleCrawler.py
+python RabbitHole.py
 ```
 
-Each file also has its own test block, so you can run `RabbitHoleSearch.py`, `RabbitHoleFetcher.py` or `RabbitHoleParser.py` on their own.
+Or run the Windows app, `dist\Rabbit Hole.exe`, after building it (below). It needs no Python install.
+
+Type a topic, choose a depth and the maximum number of results, and press **Search** (or Enter).
+
+You can also run the crawler without the window (`python RabbitHoleCrawler.py`), and each module has its own test block.
+
+## Building the .exe
+
+```powershell
+pip install pyinstaller
+.\build.ps1
+```
+
+This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit icon and version details (right-click > Properties > Details). The `build`, `dist` and `.spec` outputs are ignored by Git.
+
+## Good to know
+
+- Search engines sometimes limit automated searches. If a search returns nothing, wait a minute and try again.
+- Some sites refuse crawlers. Those results show up *(from search)* with no links.
+- Depth 2 can take a long time. Use **Max results** to keep crawls small.
 
 ## Roadmap
 
 - [x] Fetch pages, parse titles, summaries and links
 - [x] Topic search for seed URLs
-- [x] Breadth-first crawler with depth and page limits
+- [x] Breadth-first crawler with depth and result limits
 - [x] Encoding fix, trimmed titles, blocked-site fallback, junk-URL filter
-- [ ] PDFs and videos (detected by `Content-Type`)
-- [ ] tkinter GUI with background crawling
-- [ ] Respect `robots.txt`
+- [x] PDFs and videos
+- [x] Respect `robots.txt`
+- [x] tkinter GUI with background crawling, type filter and CSV/Markdown export
+- [ ] Relevance scoring (rank results by how well they match the topic)
+- [ ] Save past searches
+- [x] Windows `.exe` with PyInstaller
 
 ## Built with
 
-Python, [requests](https://requests.readthedocs.io/), [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) and [ddgs](https://pypi.org/project/ddgs/).
+Python, tkinter, [requests](https://requests.readthedocs.io/), [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) and [ddgs](https://pypi.org/project/ddgs/).
 
 Built by Damien Redd as a Python learning project.
