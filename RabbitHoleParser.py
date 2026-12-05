@@ -12,6 +12,9 @@ SKIP_ENDINGS = ("robots.txt", ".xml", ".css", ".js")
 # Longest summary to keep when it comes from the page's first paragraph.
 MAX_SUMMARY = 300
 
+# How much of a page's visible text to keep for relevance scoring (characters).
+MAX_TEXT = 50_000
+
 
 def find_summary(soup):
     """Return the best short description of a page.
@@ -69,15 +72,16 @@ def page_language(soup):
 
 
 def parse_page(html, base_url):
-    """Extract a page title, summary, absolute link URLs, and language.
+    """Extract a page title, summary, absolute link URLs, language, and visible text.
 
     Args:
         html: The page body (raw bytes, so BeautifulSoup can detect the charset).
         base_url: URL used to resolve relative links in the document.
 
     Returns:
-        A tuple containing the page title, summary, list of cleaned links, and
-        language code ("" if the page doesn't say).
+        A tuple containing the page title, summary, list of cleaned links,
+        language code ("" if the page doesn't say), and the page's visible text
+        (used to score relevance).
     """
     # Parse the response body into a searchable HTML document.
     soup = BeautifulSoup(html, "html.parser")
@@ -112,16 +116,25 @@ def parse_page(html, base_url):
         if full_url not in links:
             links.append(full_url)
 
-    return title, summary, links, page_language(soup)
+    language = page_language(soup)
+
+    # The visible text: remove scripts and styles (code, not words people read),
+    # then collapse the whitespace. Done last because it changes the soup.
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    text = " ".join(soup.get_text(" ").split())[:MAX_TEXT]
+
+    return title, summary, links, language, text
 
 
 if __name__ == "__main__":
     # Demonstrate fetching the site and parsing its HTML with a known base URL.
     response = fetch_page("https://www.python.org")
     if response is not None:
-        title, summary, links, language = parse_page(response.content, "https://www.python.org")
+        title, summary, links, language, text = parse_page(response.content, "https://www.python.org")
         print("Title:", title)
         print("Language:", language)
+        print("Text:", text[:100], "...")
         print("Summary:", summary)
         print("Links found:", len(links))
         print(links[:5])  # Limit sample output to the first five discovered links.

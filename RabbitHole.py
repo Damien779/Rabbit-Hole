@@ -17,10 +17,29 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlsplit
 
-from RabbitHoleCrawler import ENCYCLOPEDIA_SITES, crawl
+from RabbitHoleCrawler import crawl
 
 APP_NAME = "Rabbit Hole"
 TYPE_FILTERS = ("All", "Page", "PDF", "Video")
+
+# Choices for "Per site": the most results to keep from any one website.
+PER_SITE_CHOICES = [str(n) for n in range(1, 11)] + ["No limit"]
+
+# Relevance filter: name shown in the menu -> lowest score kept for pages found by
+# following links (search results are always kept).
+# Tuned on a real crawl: tutorials on the topic scored 50-100%; app-store pages,
+# YouTube channels, job boards and unrelated docs scored 0-33%.
+RELEVANCE_LEVELS = {"Off": 0.0, "Loose": 0.25, "Normal": 0.4, "Strict": 0.6}
+
+# Results table columns: (id, heading, width, stretches when the window grows).
+COLUMNS = (
+    ("type", "Type", 70, False),
+    ("lang", "Lang", 55, False),
+    ("score", "Score", 65, False),
+    ("title", "Title", 470, True),
+    ("site", "Site", 200, False),
+    ("depth", "Depth", 60, False),
+)
 
 # Language picker: name shown in the menu -> two-letter code (None = any language).
 LANGUAGES = {
@@ -68,11 +87,34 @@ HELP_SECTIONS = [
      "page doesn't say what language it's in; those pages are kept, so give them a quick "
      "look. Typing your topic in that language helps a lot: \"tutorial de python\" finds "
      "more Spanish pages than \"python tutorial\"."),
-    ("Skip Wikipedia & Grokipedia",
-     "On by default. Leaves Wikipedia and Grokipedia pages out of the search results and "
-     "out of the links Rabbit Hole follows, so the results are tutorials, documentation "
-     "and articles instead of encyclopedia entries. Untick it before searching if you "
-     "want them."),
+    ("Per site",
+     "The most results to keep from any one website (3 by default). Without a limit, one "
+     "big site can fill the whole list, because most links on a page point to the same "
+     "site. Once a website has this many results, Rabbit Hole skips the rest of its pages "
+     "without downloading them, which also makes the crawl faster.\n\n"
+     "Subdomains count as the same website: docs.python.org and www.python.org are both "
+     "python.org. That includes YouTube, so for a video search (\"learn python youtube\") "
+     "raise Per site or choose \"No limit\".\n\n"
+     "Choose 1 for the widest variety of websites, or \"No limit\" to dig deep into a "
+     "single site. The status bar shows how many websites the results came from."),
+    ("Relevance and the Score column",
+     "Every result gets a Score from 0% to 100% for how well it matches your topic. Topic "
+     "words in the title count the most, then words in the web address and summary. Words "
+     "in the rest of the page only count if they appear several times (menus and footers "
+     "mention lots of words once). Related word forms count too: \"scraping\" also matches "
+     "\"scraper\" and \"scrape\". Small words like \"the\" and \"for\", and \"pdf\" or "
+     "\"youtube\", are ignored, and general words like \"tutorial\" or \"guide\" count half "
+     "as much as the subject.\n\n"
+     "The Relevance setting decides how high a score a page found by following links "
+     "needs to be kept:\n"
+     "  Off = keep everything\n"
+     "  Loose = 25% or more\n"
+     "  Normal = 40% or more (the default)\n"
+     "  Strict = 60% or more (fewer, more focused results)\n\n"
+     "Search results are always kept, because the search engine already picked them. "
+     "Rabbit Hole also follows the most promising links first (the ones with topic words "
+     "in their address), so menus, sign-in and \"Jobs\" pages don't take a website's "
+     "Per site slots. The status bar says how many off-topic pages were skipped."),
     ("Stop",
      "Press Stop to end a crawl early. Everything found so far stays in the table."),
     ("Resource types and the Show filter",
@@ -87,14 +129,17 @@ HELP_SECTIONS = [
      "summary, and every link found on that page. Drag the bar between the table and the "
      "details to give either one more room.\n\n"
      "Double-click a row, or click the red web address, to open it in your browser. "
-     "Double-click any link in the list to open that link."),
+     "Double-click any link in the list to open that link.\n\n"
+     "Click a column heading to sort by it (an arrow shows which one). Click it again to "
+     "reverse the order. Sorting by Score puts the best matches on top."),
     ("\"(from search)\" results",
      "Some websites block crawlers, or ask them not to visit (in their robots.txt file). "
      "Rabbit Hole respects that and still lists the page, using the title and summary the "
      "search engine provided. These rows are gray, marked \"(from search)\", and have no links."),
     ("Exporting",
-     "Export... saves the results that are currently shown (after the Show filter):\n"
-     "  CSV = opens in Excel or Google Sheets\n"
+     "Export... saves the results that are currently shown (after the Show filter), in "
+     "the table's current order:\n"
+     "  CSV = opens in Excel or Google Sheets (includes Language and Score)\n"
      "  Markdown (.md) = a list of clickable links, good for notes"),
     ("Tips",
      "If a search finds nothing, wait a minute and try again. Search engines sometimes "
@@ -168,13 +213,6 @@ def apply_theme(root):
                     bordercolor=BG_COLOR, arrowcolor=TEXT_COLOR)
     style.map("Vertical.TScrollbar", background=[("active", ACCENT_COLOR)])
 
-    style.configure("TCheckbutton", background=BG_COLOR, foreground=TEXT_COLOR,
-                    indicatorbackground=PANEL_COLOR, indicatorforeground="white",
-                    indicatorcolor=PANEL_COLOR, focuscolor=BG_COLOR)
-    style.map("TCheckbutton",
-              background=[("active", BG_COLOR)],
-              indicatorcolor=[("selected", ACCENT_COLOR), ("pressed", ACCENT_PRESSED)])
-
     style.configure("Sash", sashthickness=6, gripcount=0, background=BORDER_COLOR)
     style.configure("Title.TLabel", font=("Segoe UI", 12, "bold"), foreground=TEXT_COLOR)
     style.configure("Link.TLabel", foreground=LINK_COLOR)
@@ -194,6 +232,8 @@ class RabbitHoleApp:
         self.worker = None
         self.help_window = None           # the Instructions window, while it's open
         self.last_status = ""             # the crawl's most recent status message
+        self.sort_column = None           # column id the table is sorted by (None = found order)
+        self.sort_descending = False
 
         root.title(APP_NAME)
         root.geometry("1050x700")
@@ -225,17 +265,29 @@ class RabbitHoleApp:
                   anchor="w", padding=(10, 4)).pack(side="bottom", fill="x")
 
     def build_search_bar(self):
+        # Row 1: topic and buttons. The buttons are packed first (on the right) so
+        # they always get their space; the topic box stretches to fill the rest.
         bar = ttk.Frame(self.root, padding=(10, 10, 10, 6))
         bar.pack(fill="x")
 
+        self.stop_button = ttk.Button(bar, text="Stop", command=self.stop_crawl)
+        self.stop_button.pack(side="right", padx=(6, 0))
+        self.stop_button.state(["disabled"])
+        self.search_button = ttk.Button(bar, text="Search", command=self.start_crawl)
+        self.search_button.pack(side="right")
+
         ttk.Label(bar, text="Topic:").pack(side="left")
         self.topic_var = tk.StringVar()
-        self.topic_entry = ttk.Entry(bar, textvariable=self.topic_var, width=40)
+        self.topic_entry = ttk.Entry(bar, textvariable=self.topic_var, width=20)
         self.topic_entry.pack(side="left", fill="x", expand=True, padx=(4, 12))
         self.topic_entry.bind("<Return>", self.start_crawl)
 
+        # Row 2: crawl settings (used by the next search).
+        bar = ttk.Frame(self.root, padding=(10, 0, 10, 6))
+        bar.pack(fill="x")
+
         # Read-only spinboxes: the arrows are the only way to change them,
-        # so they always hold a valid whole number.
+        # so they always hold a valid value.
         ttk.Label(bar, text="Depth:").pack(side="left")
         self.depth_var = tk.StringVar(value="1")
         ttk.Spinbox(bar, from_=0, to=2, textvariable=self.depth_var, width=3,
@@ -246,16 +298,20 @@ class RabbitHoleApp:
         ttk.Spinbox(bar, from_=10, to=100, increment=10, textvariable=self.pages_var,
                     width=4, state="readonly").pack(side="left", padx=(4, 12))
 
+        ttk.Label(bar, text="Per site:").pack(side="left")
+        self.per_site_var = tk.StringVar(value="3")
+        ttk.Spinbox(bar, values=PER_SITE_CHOICES, textvariable=self.per_site_var,
+                    width=8, state="readonly", wrap=False).pack(side="left", padx=(4, 12))
+
         ttk.Label(bar, text="Language:").pack(side="left")
         self.language_var = tk.StringVar(value="Any")
         ttk.Combobox(bar, textvariable=self.language_var, values=list(LANGUAGES),
                      state="readonly", width=11).pack(side="left", padx=(4, 12))
 
-        self.search_button = ttk.Button(bar, text="Search", command=self.start_crawl)
-        self.search_button.pack(side="left")
-        self.stop_button = ttk.Button(bar, text="Stop", command=self.stop_crawl)
-        self.stop_button.pack(side="left", padx=(6, 0))
-        self.stop_button.state(["disabled"])
+        ttk.Label(bar, text="Relevance:").pack(side="left")
+        self.relevance_var = tk.StringVar(value="Normal")
+        ttk.Combobox(bar, textvariable=self.relevance_var, values=list(RELEVANCE_LEVELS),
+                     state="readonly", width=8).pack(side="left", padx=(4, 0))
 
     def build_filter_bar(self):
         bar = ttk.Frame(self.root, padding=(10, 0, 10, 6))
@@ -269,12 +325,7 @@ class RabbitHoleApp:
         type_box.bind("<<ComboboxSelected>>", lambda event: self.refresh_table())
 
         self.count_var = tk.StringVar()
-        ttk.Label(bar, textvariable=self.count_var).pack(side="left", padx=(0, 16))
-
-        # Applies to the next search: leaves these sites out of results and links.
-        self.skip_wiki_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bar, text="Skip Wikipedia & Grokipedia",
-                        variable=self.skip_wiki_var).pack(side="left")
+        ttk.Label(bar, textvariable=self.count_var).pack(side="left")
 
         self.export_button = ttk.Button(bar, text="Export...", command=self.export)
         self.export_button.pack(side="right")
@@ -285,16 +336,13 @@ class RabbitHoleApp:
         frame = ttk.Frame(self.paned)
         self.paned.add(frame, weight=3)
 
-        columns = ("type", "lang", "title", "site", "depth")
-        self.table = ttk.Treeview(frame, columns=columns, show="headings", selectmode="browse")
-        for name, heading, width, stretch in (
-            ("type", "Type", 70, False),
-            ("lang", "Lang", 55, False),
-            ("title", "Title", 500, True),
-            ("site", "Site", 210, False),
-            ("depth", "Depth", 60, False),
-        ):
-            self.table.heading(name, text=heading, anchor="w")
+        self.table = ttk.Treeview(frame, columns=[column[0] for column in COLUMNS],
+                                  show="headings", selectmode="browse")
+        for name, heading, width, stretch in COLUMNS:
+            # Clicking a heading sorts by that column (the default argument
+            # name=name gives each lambda its own column).
+            self.table.heading(name, text=heading, anchor="w",
+                               command=lambda name=name: self.sort_by(name))
             self.table.column(name, width=width, stretch=stretch, anchor="w")
         self.table.tag_configure("search", foreground=SEARCH_ROW_COLOR)
 
@@ -358,7 +406,9 @@ class RabbitHoleApp:
         self.max_pages = int(self.pages_var.get())
         depth = int(self.depth_var.get())
         language = LANGUAGES[self.language_var.get()]
-        skip_sites = ENCYCLOPEDIA_SITES if self.skip_wiki_var.get() else ()
+        per_site = self.per_site_var.get()
+        max_per_site = None if per_site == "No limit" else int(per_site)
+        min_relevance = RELEVANCE_LEVELS[self.relevance_var.get()]
 
         self.results.clear()
         self.refresh_table()
@@ -370,14 +420,15 @@ class RabbitHoleApp:
         # daemon=True: the thread won't keep the program alive after the window closes.
         self.worker = threading.Thread(
             target=self.run_crawl,
-            args=(topic, depth, self.max_pages, language, skip_sites), daemon=True)
+            args=(topic, depth, self.max_pages, language, max_per_site, min_relevance),
+            daemon=True)
         self.worker.start()
 
-    def run_crawl(self, topic, depth, max_pages, language, skip_sites):
+    def run_crawl(self, topic, depth, max_pages, language, max_per_site, min_relevance):
         """Runs in the background thread. Never touch widgets here: use the queue."""
         try:
-            crawl(topic, max_depth=depth, max_pages=max_pages,
-                  language=language, skip_sites=skip_sites,
+            crawl(topic, max_depth=depth, max_pages=max_pages, language=language,
+                  max_per_site=max_per_site, min_relevance=min_relevance,
                   on_result=lambda result: self.messages.put(("result", result)),
                   on_status=lambda message: self.messages.put(("status", message)),
                   stop_event=self.stop_event)
@@ -446,7 +497,10 @@ class RabbitHoleApp:
     def add_result(self, result):
         self.results.append(result)
         if self.matches_filter(result):
-            self.insert_row(len(self.results) - 1, result)
+            if self.sort_column is None:
+                self.insert_row(len(self.results) - 1, result)
+            else:
+                self.refresh_table()   # sorted: rebuild so the new row lands in its place
         self.update_count()
         self.status_var.set(f"Crawling... {len(self.results)} of {self.max_pages} collected")
 
@@ -463,17 +517,58 @@ class RabbitHoleApp:
         site = urlsplit(result["url"]).netloc.removeprefix("www.")
         # The row's id is the result's position in self.results, so we can look it up later.
         language = result["language"].upper() or "?"   # "?" = the page doesn't say
+        score = f"{round(result['relevance'] * 100)}%"
         self.table.insert("", "end", iid=str(index), tags=tags,
-                          values=(result["type"], language, title, site, result["depth"]))
+                          values=(result["type"], language, score, title, site, result["depth"]))
 
     def refresh_table(self):
-        """Rebuild the table from self.results, applying the type filter."""
+        """Rebuild the table from self.results, applying the type filter and sort order.
+
+        The selected row stays selected if it's still shown.
+        """
+        selection = self.table.selection()
         self.table.delete(*self.table.get_children())
-        for index, result in enumerate(self.results):
-            if self.matches_filter(result):
-                self.insert_row(index, result)
+
+        rows = [(index, result) for index, result in enumerate(self.results)
+                if self.matches_filter(result)]
+        if self.sort_column is not None:
+            rows.sort(key=lambda row: self.sort_key(row[1]), reverse=self.sort_descending)
+        for index, result in rows:
+            self.insert_row(index, result)
+
         self.update_count()
-        self.clear_details()
+        if selection and self.table.exists(selection[0]):
+            self.table.selection_set(selection[0])
+        else:
+            self.clear_details()
+
+    def sort_key(self, result):
+        """The value to sort a result by, for the current sort column."""
+        keys = {
+            "type": result["type"],
+            "lang": result["language"],
+            "score": result["relevance"],
+            "title": result["title"].lower(),
+            "site": urlsplit(result["url"]).netloc.removeprefix("www."),
+            "depth": result["depth"],
+        }
+        return keys[self.sort_column]
+
+    def sort_by(self, column):
+        """Sort the table by a column; clicking the same heading again reverses the order."""
+        if self.sort_column == column:
+            self.sort_descending = not self.sort_descending
+        else:
+            self.sort_column = column
+            # Best scores first; everything else A to Z / smallest first.
+            self.sort_descending = column == "score"
+
+        # Show an arrow on the sorted column's heading.
+        for name, heading, _width, _stretch in COLUMNS:
+            if name == column:
+                heading += " ▼" if self.sort_descending else " ▲"
+            self.table.heading(name, text=heading)
+        self.refresh_table()
 
     def update_count(self):
         total = len(self.results)
@@ -570,10 +665,13 @@ class RabbitHoleApp:
         # utf-8-sig adds a marker so Excel shows characters like — and ™ correctly.
         with open(path, "w", newline="", encoding="utf-8-sig") as file:
             writer = csv.writer(file)
-            writer.writerow(["Type", "Language", "Title", "URL", "Summary", "Depth", "Source"])
+            writer.writerow(["Type", "Language", "Relevance", "Title", "URL", "Summary",
+                             "Depth", "Source"])
             for result in rows:
-                writer.writerow([result["type"], result["language"], result["title"], result["url"],
-                                 result["summary"], result["depth"], result["source"]])
+                writer.writerow([result["type"], result["language"],
+                                 f"{round(result['relevance'] * 100)}%", result["title"],
+                                 result["url"], result["summary"], result["depth"],
+                                 result["source"]])
 
     def write_markdown(self, path, rows):
         lines = [f"# Rabbit Hole: {self.topic}", ""]

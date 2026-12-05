@@ -7,7 +7,10 @@ A Python desktop app that finds learning resources on any topic. Type a topic, a
 - **Topic search:** gets starting points from web search engines (DuckDuckGo, Brave, Mojeek, Startpage, Yahoo).
 - **Breadth-first crawl:** visits every search result before any of the links found on them, with adjustable **depth** (0–2) and **max results** (10–100).
 - **Language:** pick a language (English, Spanish, French, German and 8 more) to search that language's region and skip pages that say they're in another language. A **Lang** column shows each page's language.
-- **Skip Wikipedia & Grokipedia** (on by default): keeps encyclopedia pages out of the results and the links that get followed. The search also uses real search engines only (DuckDuckGo, Brave, Mojeek, Startpage, Yahoo), not the library's Wikipedia/Grokipedia sources.
+- **Per site limit** (3 by default, 1–10 or No limit): caps how many results any one website can contribute, so a single big site can't fill the list. Subdomains count as one site (`docs.python.org` and `www.python.org` are both `python.org`). A full site's remaining pages are skipped without being downloaded, which also speeds up the crawl.
+- **Relevance scoring and filtering:** every result gets a 0–100% **Score** for how well it matches the topic (topic words in the title count most, then the address and summary; body text only counts for words repeated several times; generic words like "tutorial" count half). Pages found by following links must reach the **Relevance** level (Off, Loose 25%, Normal 40%, Strict 60%); search results are always kept. Links with topic words in their address are followed first, so menus and sign-in or job pages don't use up a site's slots.
+- **Sortable table:** click any column heading to sort (click again to reverse); sort by **Score** to put the best matches on top.
+- **Real search engines only:** the search library's default mode also mixes in Wikipedia and Grokipedia as if they were search engines (and they flood the results when the real engines are busy), so Rabbit Hole leaves them out.
 - **Resource types:** web pages, **PDFs** and **videos** (YouTube, Vimeo, Dailymotion or direct video files). PDFs and video files are recorded without being downloaded.
 - **Results table:** filter by type, and double-click a row to open it in your browser.
 - **Details pane:** the title, a clickable URL, the summary and every link found on the page (double-click a link to open it).
@@ -40,7 +43,8 @@ topic ──► search_topic() ──► seed URLs (depth 0)
 | `RabbitHoleCrawler.py` | `crawl(topic, max_depth, max_pages, ...)`: runs the crawl and reports each result |
 | `RabbitHoleSearch.py` | `search_topic(topic, language)`: gets search results from DuckDuckGo and other engines |
 | `RabbitHoleFetcher.py` | `fetch_page(url)`: checks `robots.txt` and downloads a page; returns the response or `None` |
-| `RabbitHoleParser.py` | `parse_page(html, base_url)`: returns the title, summary, cleaned links and language |
+| `RabbitHoleParser.py` | `parse_page(html, base_url)`: returns the title, summary, cleaned links, language and visible text |
+| `RabbitHoleRelevance.py` | `relevance_score(...)` and `url_score(...)`: how well a page or link matches the topic |
 | `build.ps1` | Builds `dist\Rabbit Hole.exe` with PyInstaller |
 | `rabbit_hole.ico`, `version_info.txt` | The app icon and the .exe's version details |
 
@@ -68,7 +72,7 @@ python RabbitHole.py
 
 Or run the Windows app, `dist\Rabbit Hole.exe`, after building it (below). It needs no Python install.
 
-Type a topic, choose a depth and the maximum number of results, and press **Search** (or Enter).
+Type a topic, choose a depth, the maximum number of results, a per-site limit, a language and a relevance level, and press **Search** (or Enter). The **Instructions** button explains every setting.
 
 You can also run the crawler without the window (`python RabbitHoleCrawler.py`), and each module has its own test block.
 
@@ -87,7 +91,9 @@ This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit
 - Some sites refuse crawlers. Those results show up *(from search)* with no links.
 - Depth 2 can take a long time. Use **Max results** to keep crawls small.
 - Language detection uses each page's own `lang` tag. Pages that don't declare a language show **?** and are kept. For best results, type the topic in the language you picked.
-- A crawl stops after trying 4 pages per result wanted, so a search where most pages get skipped can't run forever.
+- A crawl stops after downloading 4 pages per result wanted, so a search where most pages get skipped can't run forever.
+- If results still lean on one website, lower **Per site** (1 gives the most variety).
+- If useful pages are being skipped as off-topic, set **Relevance** to Loose or Off; if too many unrelated pages get through, use Strict.
 
 ## Roadmap
 
@@ -98,7 +104,7 @@ This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit
 - [x] PDFs and videos
 - [x] Respect `robots.txt`
 - [x] tkinter GUI with background crawling, type filter and CSV/Markdown export
-- [ ] Relevance scoring (rank results by how well they match the topic)
+- [x] Relevance scoring, filtering and sortable results
 - [ ] Save past searches
 - [x] Windows `.exe` with PyInstaller
 
