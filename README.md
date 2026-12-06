@@ -14,7 +14,7 @@ A Python desktop app for finding resources on any topic. Type a topic and Rabbit
 - **Load more:** gets the next page for the tab you're on and skips anything already shown. If a page brings back almost nothing new, it automatically tries up to two more pages.
 - **Deep dive** (Web and News tabs): select a result and press **Deep dive** (or right-click it). Rabbit Hole opens that page, checks up to 40 of its links (most promising first, skipping sign-in, sharing and legal pages) and lists the linked pages that match your topic in a new window, best matches first with a relevance score. It obeys each site's `robots.txt`, spaces out visits to the same site, and can be stopped or exported.
 - **Preview pane:** click a result to see its video thumbnail, image or book cover, along with its title, link, details and summary.
-- **Settings:** optional **Brave Search** and **YouTube Data** API keys, with links to get them and a **Test keys** button. The status bar always says where a tab's results came from.
+- **Settings:** optional **Brave Search** and **YouTube Data** API keys, with links to get them, step-by-step instructions in the app, and a **Test keys** button. The status bar always says where a tab's results came from.
 - **Search options:** **Language** (12 languages), **Results** per page (10–50) and **Time** (past day, week, month or year).
 - **Searches each tab when you open it**, so one search doesn't send five requests at once.
 - **Fallbacks everywhere:** if an API key fails, the free engines take over and the status bar says why.
@@ -43,10 +43,22 @@ A Python desktop app for finding resources on any topic. Type a topic and Rabbit
 
 ## Getting the API keys (optional, free)
 
-Open **Settings** in the app. Each key has a link to where you get it.
+Open **Settings** in the app. Each key has a link to where you get it, and **How do I get these keys?** opens step-by-step instructions inside the app. Each key takes about 5 minutes, and you can add just one.
 
-- **Brave Search API** ([api-dashboard.search.brave.com](https://api-dashboard.search.brave.com/)): sign up and create a key on the Search plan. Brave includes $5 of free credit every month (about 1,000 searches).
-- **YouTube Data API v3** ([Google Cloud console](https://console.cloud.google.com/apis/library/youtube.googleapis.com)): create a project, enable **YouTube Data API v3**, then go to **Credentials > Create credentials > API key**. It's free, with about 100 video searches a day.
+**Brave Search API** (Web, News, Images, and Videos without a YouTube key)
+
+1. Go to [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com/), sign up and confirm your email.
+2. Open **Plans**, choose the **Search** plan and subscribe.
+3. Enter a credit card. Brave requires one even for the free credit, as an anti-fraud check. Each month includes $5 of free credit (about 1,000 searches), and Brave says the card isn't charged while you stay within it. Leave auto-reload off to be safe.
+4. Open **API Keys**, click **Add API key** and copy it.
+
+**YouTube Data API v3** (Videos, free, about 100 searches a day, no card)
+
+1. Go to the [Google Cloud console](https://console.cloud.google.com/apis/library/youtube.googleapis.com) and sign in with any Google account.
+2. Create a project (project picker > **New project**) and make sure it's selected.
+3. **APIs & Services > Library** > **YouTube Data API v3** > **Enable**.
+4. **APIs & Services > Credentials > Create credentials > API key**. If asked, choose **Public data**. You don't need OAuth or the Google Auth Platform.
+5. Recommended: edit the key and restrict it to **YouTube Data API v3**.
 
 Paste the keys, press **Test keys**, then **Save**. The keys are saved in `%APPDATA%\Rabbit Hole\settings.json` on your PC, **not** in the project folder, so they can't be committed to GitHub.
 
@@ -112,6 +124,7 @@ This creates `dist\Rabbit Hole.exe`: a single file with the red and black rabbit
 - [x] Version 2.1: optional Brave and YouTube API keys, Load more
 - [x] Version 2.2: "Search in" Forums and Q&A, Wikipedia or a custom site
 - [x] Version 2.3: Deep dive into a result's links (reusing version 1's crawler), version 1 files retired
+- [x] Version 2.3.1: step-by-step API key instructions in the app
 - [x] Windows `.exe` with PyInstaller
 - [ ] Save past searches
 

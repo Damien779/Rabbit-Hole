@@ -87,6 +87,8 @@ LINK_COLOR = "#FF5C5C"      # clickable links (lighter red so they read on black
 FONT = ("Segoe UI", 10)
 
 # Text for the Instructions window: (heading, body) pairs.
+# The Settings window's "How do I get these keys?" link jumps to this section.
+KEYS_HELP_HEADING = "Getting the API keys (step by step)"
 HELP_SECTIONS = [
     ("Searching",
      "Type a topic and press Search (or Enter). Results are split into tabs: Web, Videos, "
@@ -125,10 +127,45 @@ HELP_SECTIONS = [
      "key). Brave gives $5 of free credit every month, which is about 1,000 searches.\n"
      "YouTube Data API key: used for Videos, with real lengths, views and dates. Free, "
      "about 100 video searches a day.\n\n"
-     "Click Settings, use the links to get each key, paste the keys in, press Test keys to "
-     "check them, then Save. Keys are stored on this PC only (in your Windows profile, not "
-     "the project folder). If a key stops working (wrong key, or the free amount is used "
-     "up), Rabbit Hole falls back to the free engines and the status bar says why."),
+     "Click Settings, paste the keys in, press Test keys to check them, then Save. The next "
+     "section explains how to get each key. Keys are stored on this PC only (in your Windows "
+     "profile, not the project folder). If a key stops working (wrong key, or the free "
+     "amount is used up), Rabbit Hole falls back to the free engines and the status bar "
+     "says why."),
+    (KEYS_HELP_HEADING,
+     "You only need to do this once. Each key takes about 5 minutes. You can add just one "
+     "of them; Rabbit Hole uses whichever keys it has.\n\n"
+     "BRAVE SEARCH API KEY (Web, News, Images, and Videos without a YouTube key)\n"
+     "  1. Open Settings and click \"Get a Brave Search API key\" (or go to "
+     "api-dashboard.search.brave.com).\n"
+     "  2. Click Sign up. Enter your email and a password, then click the link in the "
+     "confirmation email Brave sends you.\n"
+     "  3. Log in and open Plans (or Subscriptions). Choose the Search plan and click "
+     "Subscribe.\n"
+     "  4. Enter a credit card. Brave requires one even for the free credit, to stop "
+     "abuse. Every month includes $5 of free credit (about 1,000 searches), and Brave says "
+     "the card isn't charged while you stay within it. To be safe, leave automatic "
+     "top-ups (auto-reload) off.\n"
+     "  5. Open API Keys and click Add API key (any name, like \"Rabbit Hole\").\n"
+     "  6. Copy the key, paste it into the Brave box in Settings, and press Test keys.\n\n"
+     "YOUTUBE DATA API KEY (Videos)\n"
+     "  1. Open Settings and click \"Get a YouTube Data API key\" (or go to "
+     "console.cloud.google.com). Sign in with any Google account. No card is needed.\n"
+     "  2. Create a project: click the project picker at the top of the page, then New "
+     "project. Name it \"Rabbit Hole\" and click Create. Make sure it's selected in the "
+     "picker afterwards.\n"
+     "  3. Go to APIs & Services > Library, search for \"YouTube Data API v3\", open it "
+     "and click Enable.\n"
+     "  4. Go to APIs & Services > Credentials, click Create credentials, then API key. "
+     "If Google asks what data you'll use, choose Public data. Don't set up OAuth or the "
+     "\"Google Auth Platform\": Rabbit Hole doesn't need it.\n"
+     "  5. Recommended: click the new key, under API restrictions choose Restrict key, "
+     "tick YouTube Data API v3, and Save. Then the key only works for YouTube searches.\n"
+     "  6. Copy the key, paste it into the YouTube box in Settings, and press Test keys.\n\n"
+     "When both show a ✔, press Save, then Search again.\n\n"
+     "Keep your keys private: don't post them online or share them. Anyone with your "
+     "Brave key can use your credit. If a key leaks, delete it on the same website and "
+     "make a new one."),
     ("The tabs",
      "Web: web pages, with the site each one is on.\n"
      "Videos: mostly YouTube, with the channel, length, views and publish date. Without "
@@ -312,6 +349,7 @@ class RabbitHoleApp:
         self.loading_previews = set()
         self.preview_photo = None         # keeps the shown picture from being garbage-collected
         self.help_window = None           # the Instructions window, while it's open
+        self.help_text = None             # its text box (to scroll to a section)
         self.settings_window = None       # the Settings window, while it's open
         self.keys = load_settings()       # saved API keys ("" when not set)
 
@@ -924,11 +962,15 @@ class RabbitHoleApp:
 
     # ----- Instructions --------------------------------------------------------
 
-    def open_instructions(self):
-        """Show the Instructions window (or bring it to the front if it's already open)."""
+    def open_instructions(self, section=None):
+        """Show the Instructions window (or bring it to the front if it's already open).
+
+        section: a heading from HELP_SECTIONS to scroll to, like KEYS_HELP_HEADING.
+        """
         if self.help_window is not None and self.help_window.winfo_exists():
             self.help_window.lift()
             self.help_window.focus_set()
+            self.scroll_instructions(section)
             return
 
         window = tk.Toplevel(self.root)
@@ -959,15 +1001,35 @@ class RabbitHoleApp:
                            spacing3=8)
         text.tag_configure("heading", font=("Segoe UI", 11, "bold"), foreground=ACCENT_HOVER,
                            spacing1=12, spacing3=4)
+        # Numbered steps get a hanging indent: wrapped lines line up after the number.
+        text.tag_configure("step", lmargin1=8, lmargin2=26)
+        text.tag_configure("subheading", font=("Segoe UI", 10, "bold"), spacing1=4)
 
         text.insert("end", f"How to use {APP_NAME}\n", "title")
         for heading, body in HELP_SECTIONS:
+            # A mark is a named position in the text; it lets us scroll to this heading later.
+            text.mark_set(heading, "end-1c")
+            text.mark_gravity(heading, "left")   # stay before text inserted after it
             text.insert("end", heading + "\n", "heading")
-            text.insert("end", body + "\n")
+            for line in body.split("\n"):
+                if re.match(r"\s+\d+\.", line):            # "  1. Open Settings..."
+                    text.insert("end", line.strip() + "\n", "step")
+                elif re.match(r"[A-Z][A-Z ]{7,}", line):   # "BRAVE SEARCH API KEY (...)"
+                    text.insert("end", line + "\n", "subheading")
+                else:
+                    text.insert("end", line + "\n")
         text.configure(state="disabled")   # read-only
+        self.help_text = text
 
         window.bind("<Escape>", lambda event: window.destroy())
         window.focus_set()
+        self.scroll_instructions(section)
+
+    def scroll_instructions(self, section):
+        """Scroll the Instructions window so a section's heading is at the top."""
+        if section is not None:
+            self.help_window.update_idletasks()   # lay the text out first so the scroll lands right
+            self.help_text.yview(section)
 
     # ----- Settings (API keys) -------------------------------------------------
 
@@ -982,7 +1044,7 @@ class RabbitHoleApp:
         self.settings_window = window
         window.title(f"{APP_NAME} - Settings")
         window.configure(bg=BG_COLOR)
-        window.geometry(f"640x470+{self.root.winfo_rootx() + 80}+{self.root.winfo_rooty() + 60}")
+        window.geometry(f"640x500+{self.root.winfo_rootx() + 80}+{self.root.winfo_rooty() + 60}")
         window.resizable(False, False)
         window.transient(self.root)   # stays on top of the main window
         try:
@@ -996,7 +1058,12 @@ class RabbitHoleApp:
         ttk.Label(frame, style="Muted.TLabel", wraplength=590, justify="left", text=(
             "Without keys, Rabbit Hole uses free search engines, which limit how many searches "
             "you can make. With keys, results are more complete and dependable. Both keys "
-            "are free to get.")).pack(anchor="w", pady=(4, 12))
+            "are free (Brave asks for a credit card to confirm who you are, but includes "
+            "$5 of free searches every month).")).pack(anchor="w", pady=(4, 2))
+        how_to = ttk.Label(frame, text="How do I get these keys? (step-by-step instructions)",
+                           style="Link.TLabel", cursor="hand2")
+        how_to.pack(anchor="w", pady=(0, 12))
+        how_to.bind("<Button-1>", lambda event: self.open_instructions(KEYS_HELP_HEADING))
 
         self.brave_var = tk.StringVar(value=self.keys.get("brave_api_key", ""))
         self.youtube_var = tk.StringVar(value=self.keys.get("youtube_api_key", ""))
